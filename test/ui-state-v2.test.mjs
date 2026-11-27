@@ -70,7 +70,7 @@ test('title：没有 order.json 时用需求首句截 12 字；orders 缺省用�
 
 test('status：人话文案 + 子代理名册（读 active-agents.json）', async () => {
   const dir = makeRun('t-status', {
-    stages: { '1.1-preflight': 'done', '1.2-translate1': 'done', '1.3-research-env': 'done', '1.4-research-doc': 'done', '1.5-research-ref': 'done', '1.6-gate': 'done', '1.7-absorb': 'done', '1.8-translate2': 'done', '1.9-confirm': 'done', '1.10-translate3': 'done', '2.1-plan-r1': 'done', '2.2-exec-r1': 'done', '2.3-verify-r1': 'done', '2.4-critique-r1': 'done', '2.4b-userreview-r1': 'done' },
+    stages: { '1.1-preflight': 'done', '1.2-translate1': 'done', '1.3a-reality': 'done', '1.3b-domain': 'done', '1.3c-frontier': 'done', '1.3d-env': 'done', '1.6-gate': 'done', '1.7-absorb': 'done', '1.8-translate2': 'done', '1.9-confirm': 'done', '1.10-translate3': 'done', '2.1-plan-r1': 'done', '2.2-exec-r1': 'done', '2.3-verify-r1': 'done', '2.4-critique-r1': 'done', '2.4b-userreview-r1': 'done' },
   })
   writeFileSync(join(dir, 'active-agents.json'), JSON.stringify({
     at: '2026-11-17T00:00:00Z',

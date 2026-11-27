@@ -26,6 +26,13 @@ export const RULES = {
   flatVarMax: 0.002,
   /** 纯色块的面积下限（整帧占比） */
   flatAreaMin: 0.01,
+  /**
+   * 纯色块的**整块连通域**亮度跨度上限（2026-11-20 真机）。
+   * 为什么加这一条：逐块方差只区分「块内是不是平的」，区分不了「纯色填充」与「平滑渐变」——
+   * 一片高饱和蓝天在 8×8 块里方差也是 0，于是被判成"纯色大块 20.4%"崩坏。
+   * 真正的填充在整个连通域上跨度≈0；渐变的跨度是可见的（本机蓝天 20% 区域跨度≈0.2）。
+   */
+  flatRangeMax: 0.02,
   /** 全黑：全帧均值低于它 */
   blackMean: 0.01,
   /** 全白：全帧均值高于它，且方差低于 whiteVarMax */
@@ -39,7 +46,7 @@ const LUM = (r, g, b) => 0.299 * r + 0.587 * g + 0.114 * b
 const pct = (v) => (v * 100).toFixed(3).replace(/0+$/, '').replace(/\.$/, '') + '%'
 
 /** 连通域：块网格上 4 邻接的"方差低于阈值"的块，合并成区域，返回最大面积占整帧比例。 */
-function largestFlatArea(bw, bh, sums, sumSq, satSum, counts, pixelTotal) {
+function largestFlatArea(bw, bh, sums, sumSq, satSum, counts, pixelTotal, minL, maxL) {
   const seen = new Uint8Array(bw * bh)
   let best = 0
   const stack = []
@@ -55,11 +62,19 @@ function largestFlatArea(bw, bh, sums, sumSq, satSum, counts, pixelTotal) {
     seen[start] = 1
     if (!flat0) continue
     let area = 0
+    let rSum = 0
+    let rSumSq = 0
+    let rMin = Infinity
+    let rMax = -Infinity
     stack.length = 0
     stack.push(start)
     while (stack.length) {
       const i = stack.pop()
       area += counts[i]
+      rSum += sums[i]
+      rSumSq += sumSq[i]
+      if (minL && minL[i] < rMin) rMin = minL[i]
+      if (maxL && maxL[i] > rMax) rMax = maxL[i]
       const x = i % bw
       const y = (i - x) / bw
       const push = (j) => {
@@ -76,6 +91,9 @@ function largestFlatArea(bw, bh, sums, sumSq, satSum, counts, pixelTotal) {
       if (y > 0) push(i - bw)
       if (y + 1 < bh) push(i + bw)
     }
+    // 连通域整体跨度：渐变（天空/雾）跨度大 → 不算"纯色填充"；真正的填充跨度≈0
+    const range = rMax > rMin ? rMax - rMin : 0
+    if (range > RULES.flatRangeMax) continue
     if (area > best) best = area
   }
   return pixelTotal > 0 ? best / pixelTotal : 0
@@ -130,6 +148,9 @@ export function crashCheck(pngPath) {
   const counts = new Uint32Array(bw * bh)
   // 饱和度：纯色大块只统计「高饱和」区域——洋红/绿幕这类错误色会命中，灰色地板/天空不会
   const satSum = new Float64Array(bw * bh)
+  // 每块亮度 min/max：用来算连通域的"整体跨度"（区分纯色填充与平滑渐变）
+  const minL = new Float64Array(bw * bh).fill(Infinity)
+  const maxL = new Float64Array(bw * bh).fill(-Infinity)
 
   let magentaCount = 0
   let sum = 0
@@ -151,6 +172,8 @@ export function crashCheck(pngPath) {
       const mx = Math.max(r, g, b)
       const mn = Math.min(r, g, b)
       satSum[bi] += mx - mn
+      if (L < minL[bi]) minL[bi] = L
+      if (L > maxL[bi]) maxL[bi] = L
       counts[bi] += 1
     }
   }
@@ -161,7 +184,7 @@ export function crashCheck(pngPath) {
   out.magentaHit = out.magenta > RULES.magentaRatioMax
   if (out.magentaHit) out.reasons.push('洋红像素 ' + pct(out.magenta) + ' > ' + pct(RULES.magentaRatioMax) + '（shader / 材质没加载）')
 
-  out.flatBlockArea = largestFlatArea(bw, bh, sums, sumSq, satSum, counts, total)
+  out.flatBlockArea = largestFlatArea(bw, bh, sums, sumSq, satSum, counts, total, minL, maxL)
   out.flatBlock = out.flatBlockArea > RULES.flatAreaMin
   if (out.flatBlock) out.reasons.push('纯色大块 ' + pct(out.flatBlockArea) + ' > ' + pct(RULES.flatAreaMin) + '（方差 < ' + RULES.flatVarMax + '）')
 

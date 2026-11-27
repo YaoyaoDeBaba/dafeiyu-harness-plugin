@@ -18,7 +18,7 @@ function fixture(text) {
   // research=low 只产生 1.3；关掉观察员/用户评审/补调研，节点表最小
   writeFileSync(join(dir, 'budget.json'), JSON.stringify({ research: 'low', maxRounds: 1, useCritic: false, userReview: false, resupply: false }))
   // 把所有阶段标 done，只留 3.1
-  const ids = ['1.1-preflight','1.2-translate1','1.3-research-env','1.6-gate','1.7-absorb','1.8-translate2','1.9-confirm','1.10-translate3','2.1-plan-r1','2.2-exec-r1','2.3-verify-r1','2.5-decide-r1']
+  const ids = ['1.1-preflight','1.2-translate1','1.3a-reality','1.6-gate','1.7-absorb','1.8-translate2','1.9-confirm','1.10-translate3','2.1-plan-r1','2.2-exec-r1','2.3-verify-r1','2.5-decide-r1']
   for (const id of ids) writeFileSync(join(dir, 'stages', id + '.json'), JSON.stringify({ stage: id, status: 'done' }))
   writeFileSync(join(dir, 'summary.json'), JSON.stringify({ stage: '3.1-summarize', text }))
   writeFileSync(join(dir, 'user-interrupt.jsonl'),

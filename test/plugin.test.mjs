@@ -565,9 +565,13 @@ test('Cordis 式 ctx.inject：tools / skills / webServer 各订阅一次，回�
   assert.equal(tools.length, 2)
   assert.equal(skills.length, 1)
   assert.equal(skills[0].name, 'selfloop')
-  // 六条路由：state / window / intent-answers / interrupt / shot / start（0.26.4 加下单），全是 exact
-  assert.equal(routes.length, 6)
+  // 九条路由：state / window / intent-answers / interrupt / shot / start / client-report / form-submit（2026-11-20）
+  // + form-attach（0.51.1 评审贴图，2026-11-27 补进清单——0.51.1 加了路由但这条断言一直没跟）
+  assert.equal(routes.length, 9)
   assert.deepEqual(routes.map((r) => r.path).sort(), [
+    '/plugins/dsh-selfloop/client-report',
+    '/plugins/dsh-selfloop/form-attach',
+    '/plugins/dsh-selfloop/form-submit',
     '/plugins/dsh-selfloop/intent-answers',
     '/plugins/dsh-selfloop/interrupt',
     '/plugins/dsh-selfloop/shot',

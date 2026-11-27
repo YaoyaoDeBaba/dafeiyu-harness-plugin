@@ -18,13 +18,16 @@ import { join, resolve } from 'node:path'
 import { probeFile } from './ref-probe.mjs'
 import { profileFromFile, profileCorr, medianProfile, scalarsFromFile, toneFractions, speckleRatio, foamComponents } from './composition.mjs'
 import { decodePng } from './ref-probe.mjs'
+import { lookAlive } from './lookalive.mjs'
 
 const arg = (k, d) => { const i = process.argv.indexOf('--' + k); return i >= 0 && process.argv[i + 1] ? process.argv[i + 1] : d }
 const runDir = resolve(arg('run', ''))
 const url = arg('url', '')
 const refDir = arg('ref', '')
 if (!runDir || !url) { console.error('用法: node harness/quick.mjs --run <run> --url <页面> [--ref <参考目录>] [--params json]'); process.exit(2) }
-const CAPTURE = arg('capture', process.env.WEBCAPTURE || 'C:/Users/htsd/Documents/deepseek-harness/default-workspace/_tools/webcapture/capture.mjs')
+// 不写死盘符：默认按当前工作目录找 _tools/webcapture/capture.mjs（换机器/换 workspace 也能跑），
+// 显式指定走 WEBCAPTURE 环境变量或 --capture。
+const CAPTURE = arg('capture', process.env.WEBCAPTURE || join(process.cwd(), '_tools', 'webcapture', 'capture.mjs'))
 const base = arg('base', 'freeze=1&t=12')
 const maxShots = Number(arg('max', '20'))
 const W = Number(arg('w', '400')), H = Number(arg('h', '448'))
@@ -107,6 +110,8 @@ function capture(params, name) {
   return out
 }
 function trace(row) { appendFileSync(join(runDir, 'trace.jsonl'), JSON.stringify(row) + '\n') }
+// 每帧顺手报一句"画面里有没有东西"：解不开的帧按空画面算（少报比漏报好）
+function aliveFrac(file) { try { return +lookAlive(file).maskFrac.toFixed(4) } catch { return 0 } }
 
 const criteria = (intent.criteria || []).filter(Boolean)
 // --next '{"sigma":0.07,"ambient":0.03}'：按诊断直接给一个候选，跑一帧就报结果。
@@ -118,9 +123,10 @@ if (nextJson) {
   const name = 'n' + String(Date.now() % 100000)
   const file = capture(cand, name)
   const { metrics, err } = measure(file, criteria)
+  metrics.maskFrac = aliveFrac(file)
   trace({ n: 1, params: cand, metrics, err, note: 'quick --next' })
   writeFileSync(join(runDir, 'quick', 'best.json'), JSON.stringify({ best: { err, params: cand, file }, shots: 1, mode: 'next' }, null, 2), 'utf8')
-  console.log('err=' + err + ' ' + JSON.stringify(metrics) + ' → ' + file)
+  console.log('maskFrac=' + metrics.maskFrac.toFixed(4) + ' err=' + err + ' ' + JSON.stringify(metrics) + ' → ' + file)
   process.exit(err === 0 ? 0 : 1)
 }
 const grid = JSON.parse(arg('params', '{}'))
@@ -134,9 +140,10 @@ while (n < maxShots) {
   const file = capture(state, name)
   n += 1
   const { metrics, err } = measure(file, criteria)
+  metrics.maskFrac = aliveFrac(file)
   trace({ n, params: state, metrics, err, note: 'quick' })
   const flag = err === 0 ? 'TARGET' : ''
-  console.log('#' + n + ' err=' + err + ' ' + JSON.stringify(metrics) + ' ' + flag)
+  console.log('#' + n + ' maskFrac=' + metrics.maskFrac.toFixed(4) + ' err=' + err + ' ' + JSON.stringify(metrics) + ' ' + flag)
   if (!best || err < best.err) best = { err, params: { ...state }, file }
   if (err === 0) break
   if (n >= maxShots) break
@@ -150,7 +157,8 @@ while (n < maxShots) {
 }
 // --sheet：把这一轮所有候选拼成一张联系表（用来"看过程"，不只是看终点）
 if (process.argv.includes('--sheet')) {
-  const FF = process.env.WEBCAPTURE_FFMPEG || 'C:/Users/htsd/ffmpeg/ffmpeg-9.0.2-essentials_build/bin/ffmpeg.exe'
+  // 同理：ffmpeg 从 PATH 找，或用 WEBCAPTURE_FFMPEG 指绝对路径
+const FF = process.env.WEBCAPTURE_FFMPEG || 'ffmpeg'
   const sheet = join(runDir, 'quick', 'sheet.png')
   // Windows 上 ffmpeg 的 glob 输入不可用（"Function not implemented"），改用编号序列 + start_number
   const r = spawnSync(FF, ['-y', '-framerate', '1', '-start_number', '1', '-i', join(shotsDir, 'q%02d.png'),

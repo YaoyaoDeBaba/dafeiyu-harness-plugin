@@ -25,6 +25,16 @@ function runFixture() {
 
 const markDone = (dir, ids) => {
   for (const id of ids) writeFileSync(join(dir, 'stages', id + '.json'), JSON.stringify({ stage: id, status: 'done', at: new Date().toISOString() }))
+  // 0.52 起四段调查之间夹着段闸（virtual 程序节点），它核 research.json.stages.<key>：
+  // 这里只是"把流程推到 1.9 看面板答案并进来"，所以先把四段产物摆齐（high 档跑三段，多给无妨）
+  const seg = (k) => ({ summary: k, keyPoints: ['a', 'b', 'c'], sources: ['http://example.com/' + k], corrects: [] })
+  const rp = join(dir, 'research.json')
+  if (!existsSync(rp)) {
+    writeFileSync(rp, JSON.stringify({
+      schema: 'research/1', findings: [], extracted: [],
+      stages: { reality: seg('reality'), domain: seg('domain'), frontier: seg('frontier'), env: seg('env') },
+    }, null, 2))
+  }
 }
 // step 的正常退出码是 10（出票）/ 11（等人），done 是 0；这几个都不该被当成失败
 const OK_CODES = new Set([0, 10, 11])
@@ -52,7 +62,7 @@ function fillForm(dir, stageId) {
 
 test('① 面板填的意向答案会并入 intent.confirm.json', () => {
   const dir = runFixture()
-  markDone(dir, ['1.1-preflight', '1.2-translate1', '1.3-research-env', '1.4-research-doc', '1.5-research-ref', '1.6-gate', '1.7-absorb', '1.8-translate2'])
+  markDone(dir, ['1.1-preflight', '1.2-translate1', '1.3a-reality', '1.3b-domain', '1.3c-frontier', '1.3d-env', '1.6-gate', '1.7-absorb', '1.8-translate2'])
   writeFileSync(join(dir, 'intent.confirm.json'), JSON.stringify({
     questions: [{ id: 'Q1', question: '选哪个？', options: ['A', 'B'], recommend: 'A', why: '因为' }],
     autoConfirmed: [],
@@ -60,13 +70,14 @@ test('① 面板填的意向答案会并入 intent.confirm.json', () => {
   writeFileSync(join(dir, 'intent.confirm.answers.json'), JSON.stringify({
     answers: [{ id: 'Q1', chosen: 'A' }], whoDecided: 'user', source: 'ui', at: new Date().toISOString(),
   }))
-  cli(dir, ['step'])
+  const stepOut = cli(dir, ['step'])   // 2026-11-23：迟到答案现在在 step 里就并入（不再等到 done）
   assert.ok(existsSync(join(dir, 'active.json')), 'step 出票应写 active.json')
   const active = JSON.parse(readFileSync(join(dir, 'active.json'), 'utf8'))
   assert.equal(active.stage, '1.9-confirm')
   fillForm(dir, '1.9-confirm')
   const out = cli(dir, ['done', '--stage', '1.9-confirm'])
-  assert.match(out, /意向答案已并入/, 'done 应打印并入日志：' + out)
+  // 并入日志可能出现在 step（迟到答案）或 done（答案与交活同拍）——两处任有其一即可
+  assert.match(stepOut + out, /意向答案已并入/, '并入日志应出现在 step 或 done：' + stepOut + out)
   const confirm = JSON.parse(readFileSync(join(dir, 'intent.confirm.json'), 'utf8'))
   assert.deepEqual(confirm.answers, [{ id: 'Q1', chosen: 'A' }])
   assert.equal(confirm.decisions.source, 'user(ui)')
@@ -75,7 +86,7 @@ test('① 面板填的意向答案会并入 intent.confirm.json', () => {
 
 test('② 面板发的吐槽会并入 user-review.json', () => {
   const dir = runFixture()
-  markDone(dir, ['1.1-preflight', '1.2-translate1', '1.3-research-env', '1.4-research-doc', '1.5-research-ref', '1.6-gate', '1.7-absorb', '1.8-translate2', '1.9-confirm', '1.10-translate3', '2.1-plan-r1', '2.2-exec-r1', '2.3-verify-r1', '2.4-critique-r1'])
+  markDone(dir, ['1.1-preflight', '1.2-translate1', '1.3a-reality', '1.3b-domain', '1.3c-frontier', '1.3d-env', '1.6-gate', '1.7-absorb', '1.8-translate2', '1.9-confirm', '1.10-translate3', '2.1-plan-r1', '2.2-exec-r1', '2.3-verify-r1', '2.4-critique-r1'])
   writeFileSync(join(dir, 'user-review.json'), JSON.stringify({ by: '用户', shot: 'shots/x.png', verdict: 'withheld', comments: [{ point: '原有意见', severity: 'info', evidence: 'e1' }] }))
   const now = new Date().toISOString()
   writeFileSync(join(dir, 'user-interrupt.jsonl'),
@@ -93,7 +104,7 @@ test('② 面板发的吐槽会并入 user-review.json', () => {
 
 test('③ 重复交活不会把同一条吐槽并两次', () => {
   const dir = runFixture()
-  markDone(dir, ['1.1-preflight', '1.2-translate1', '1.3-research-env', '1.4-research-doc', '1.5-research-ref', '1.6-gate', '1.7-absorb', '1.8-translate2', '1.9-confirm', '1.10-translate3', '2.1-plan-r1', '2.2-exec-r1', '2.3-verify-r1', '2.4-critique-r1'])
+  markDone(dir, ['1.1-preflight', '1.2-translate1', '1.3a-reality', '1.3b-domain', '1.3c-frontier', '1.3d-env', '1.6-gate', '1.7-absorb', '1.8-translate2', '1.9-confirm', '1.10-translate3', '2.1-plan-r1', '2.2-exec-r1', '2.3-verify-r1', '2.4-critique-r1'])
   writeFileSync(join(dir, 'user-review.json'), JSON.stringify({ by: '用户', shot: 'x.png', verdict: 'withheld', comments: [] }))
   const now = new Date().toISOString()
   writeFileSync(join(dir, 'user-interrupt.jsonl'), JSON.stringify({ at: now, stage: '2.2-exec-r1', text: '同一条', severity: 'comment', expired: false }) + '\n')

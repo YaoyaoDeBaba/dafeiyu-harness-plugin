@@ -16,16 +16,179 @@
 // 右侧栏只读这个文件展示「卡在谁身上」；不写就是空名册（UI 不会报错）。
 // 流水线这边只在 step 出票时写 active.json（主 Agent 正在处理哪个节点），两者不是一回事。
 import { existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync, rmSync } from 'node:fs'
-import { isAbsolute, join, resolve } from 'node:path'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { homedir, tmpdir } from 'node:os'
 import { ticketFor } from './tickets.mjs'
-import { hasForm, writeBlankForm, checkForm } from './forms.mjs'
+import { hasForm, writeBlankForm, checkForm, isFormFilled, formToArtifact, formKey } from './forms.mjs'
 import { missingPieces as snapshotMissing } from './snapshot.mjs'
 import { crashCheck } from './crash-check.mjs'
 import { capabilityPrecheck } from './intent.mjs'
-import { profileFromFile, profileCorr, medianProfile, scalarsFromFile, toneFractions, rowProfile } from './composition.mjs'
+import { profileFromFile, profileCorr, medianProfile, scalarsFromFile, toneFractions, rowProfile, horizonSag, maskHealth, speckleRatio, foamComponents, frameDiff } from './composition.mjs'
 import { probeFile, decodePng } from './ref-probe.mjs'
+import { loadDict, problemsOf as codeProblems } from './signals.mjs'
+const signals = loadDict()
+import { runProgram } from './program.mjs'
+import { BRIEF_FILE, writeBrief } from './brief.mjs'
+
+/** 本文件所在目录 = harness/（自愈、诊断要按它找同级脚本，别猜 cwd） */
+const HARNESS_DIR = dirname(fileURLToPath(import.meta.url))
+
+/**
+ * 人节点产物文件名（表单 → 产物）。默认 user-review.json；
+ * 以后若加别的人节点（例如"用户确认意向"），在这里登记它自己的产物即可，不用改 step 逻辑。
+ */
+const HUMAN_ARTIFACT = {
+  '2.4b-userreview': 'user-review.json',
+}
+
+function HUMAN_ARTIFactOf(node) {
+  return HUMAN_ARTIFACT[formKey(node.id)] || 'user-review.json'
+}
+
+/**
+ * 「等用户输入」的节点（P1，2026-11-23）—— 声明式注册表，形状与 HUMAN_ARTIFACT 同族：
+ *   answers   用户答完后落盘的文件
+ *   mergeInto 这份答案要并进哪份产物（产物本身仍由 agent 写）
+ *   label     日志里的叫法（可省）
+ *
+ * 为什么要有它（实测卡了 11 小时）：1.9-confirm 是 manager 节点，用户答完题、答案文件已经在盘上，
+ * 票泵却认为"这个节点还没人交活"，必须等 agent 手动 done —— 而 agent 没有进展理由时不会动。
+ * 现在规则统一成与 human 节点「表单即产物」同构：**答案齐了 = 这一节拍过板**，
+ * step 自己合并 + 自动 done + 继续推进；答案不齐就点名"还差哪几题"等人。
+ * 以后再有人节点/manager 节点要用户输入，在表里加一条即可，不用动 step。
+ */
+const USER_INPUT = {
+  '1.9-confirm': { answers: 'intent.confirm.answers.json', mergeInto: 'intent.confirm.json', label: '意向答案' },
+}
+
+/** 这个节点是否属于「等用户拍板」那一类（给 UI 门控用：确认卡片只在它还开着时渲染） */
+export function isUserInputNode(nodeId) {
+  return Boolean(userInputSpecOf(nodeId))
+}
+
+/** 节点 id（带不带轮次后缀都行）→ 用户输入声明 */
+function userInputSpecOf(nodeId) {
+  const s = String(nodeId || '')
+  return USER_INPUT[s] || USER_INPUT[formKey(s)] || null
+}
+
+/**
+ * 答案归一：同一个 question.id 只认最后一条 —— 重复提交/重复合并都不产生重复条目（幂等）。
+ */
+function normalizedAnswers(answers) {
+  const list = Array.isArray(answers && answers.answers) ? answers.answers : []
+  const order = []
+  const byId = new Map()
+  for (const a of list) {
+    if (!a || typeof a !== 'object') continue
+    const id = String(a.id || '').trim()
+    if (!id) continue
+    if (!byId.has(id)) order.push(id)
+    byId.set(id, a)
+  }
+  return order.map((id) => byId.get(id))
+}
+
+/**
+ * 用户答案的完整性：mergeInto 里每个 question.id 都要有一条带 chosen 的答案。
+ * 返回 { present, complete, missing[], asked }，missing 就是"还差哪几题"。
+ */
+function userInputState(dir, spec) {
+  const answers = normalizedAnswers(readJson(j(dir, spec.answers)))
+  const target = readJson(j(dir, spec.mergeInto)) || {}
+  const questions = Array.isArray(target.questions) ? target.questions : []
+  const chosen = new Set(answers
+    .filter((a) => String(a.chosen == null ? '' : a.chosen).trim() !== '')
+    .map((a) => String(a.id)))
+  const missing = []
+  for (const q of questions) {
+    const id = String((q && q.id) || '').trim()
+    if (id && !chosen.has(id)) missing.push(id)
+  }
+  return { present: existsSync(j(dir, spec.answers)), complete: missing.length === 0, missing, asked: questions.length }
+}
+
+/**
+ * 把用户答案并进产物。与 absorbUiArtifacts 里原来那段是**同一份逻辑**，只是改成注册表驱动。
+ * 幂等：算出来的产物与盘上逐字节相同就不重写、也不重复报日志。
+ */
+function mergeUserAnswers(dir, spec) {
+  const raw = readJson(j(dir, spec.answers))
+  const target = readJson(j(dir, spec.mergeInto))
+  if (!raw || !target) return null
+  const answers = normalizedAnswers(raw)
+  if (answers.length === 0) return null
+  const next = JSON.parse(JSON.stringify(target))
+  next.answers = answers
+  next.decisions = Object.assign({}, next.decisions || {}, {
+    source: raw.whoDecided === 'user' ? 'user(ui)' : 'default(no-ui)',
+    answers,
+    answeredAt: raw.at,
+  })
+  if (JSON.stringify(next) === JSON.stringify(target)) return null   // 同一份答案已经并过了
+  writeFileSync(j(dir, spec.mergeInto), JSON.stringify(next, null, 2), 'utf8')
+  return (spec.label || '用户答案') + '已并入 ' + spec.mergeInto
+    + '（source=' + next.decisions.source + '，' + answers.length + ' 条）'
+}
+
+/**
+ * 人节点表的来源标记（2026-11-23）。
+ * UI 提交的会带 filledBy='user'（routes 里写）；没有标记说明是 agent 直接改的文件 —— 标成 agent。
+ */
+function stampFormProvenance(dir, stageId) {
+  const p = j(dir, 'forms', stageId + '.json')
+  const form = readJson(p)
+  if (!form || !Array.isArray(form.fields)) return
+  if (form.filledBy) return
+  form.filledBy = 'agent'
+  form.filledAt = new Date().toISOString()
+  try { writeFileSync(p, JSON.stringify(form, null, 2) + '\n', 'utf8') } catch { /* 只读盘时忽略 */ }
+}
+
+/**
+ * 把「迟到的用户答案」补并进来（2026-11-23 真机）。
+ *
+ * 事故：主 Agent 在用户答题之前就 done 了 1.9，13 分钟后用户答案才落盘 ——
+ * 答案文件在那儿躺着，却没有任何人消费，用户看到的现象是「我填了、它又让我填一遍」。
+ * 现在每次 step 都先扫一遍 USER_INPUT 注册表：只要有答案、且合并目标里还没有（或不一样），就补并。
+ * 幂等：mergeUserAnswers 自己会比 JSON，相同就不写。
+ */
+function syncLateAnswers(dir) {
+  const notes = []
+  for (const key of Object.keys(USER_INPUT)) {
+    const spec = USER_INPUT[key]
+    try {
+      if (!existsSync(j(dir, spec.answers))) continue
+      // 只并**完整**的答案：答了一半不许写进产物（否则 1.10 会拿着半套答案定稿）
+      const raw = readJson(j(dir, spec.answers))
+      const target = readJson(j(dir, spec.mergeInto)) || {}
+      const qs = Array.isArray(target.questions) ? target.questions : []
+      const answered = new Set((Array.isArray(raw && raw.answers) ? raw.answers : []).map((a) => String(a && a.id)))
+      if (qs.length && qs.some((q) => q && q.id && !answered.has(String(q.id)))) continue
+      const note = mergeUserAnswers(dir, spec)
+      if (note) notes.push(note)
+    } catch { /* 单个失败不影响主流程 */ }
+  }
+  return notes
+}
+
+/** 人节点转产物时要记"用户看的是哪一帧"：优先 verify.shots[0]，其次 shots/ 里最新的 png */
+function firstShotOf(dir) {
+  const v = readJson(j(dir, 'verify.json'))
+  if (v && Array.isArray(v.shots) && v.shots.length) {
+    const s = String(v.shots[0] || '').trim()
+    if (s) return s.startsWith('shots/') ? s : 'shots/' + s
+  }
+  try {
+    const d = j(dir, 'shots')
+    if (!existsSync(d)) return ''
+    const files = readdirSync(d).filter((f) => /\.png$/i.test(f)).sort()
+    return files.length ? 'shots/' + files[files.length - 1] : ''
+  } catch { return '' }
+}
 
 const STAGE_DIR = 'stages'
 const TICKET_DIR = 'tickets'
@@ -57,8 +220,16 @@ export function getBudget(dir) {
   const split = b.split === undefined ? Boolean(DEFAULT_BUDGET.split) : Boolean(b.split)
   const probe = b.probe === undefined ? Boolean(DEFAULT_BUDGET.probe) : Boolean(b.probe)
   const requireSnapshot = b.requireSnapshot === undefined ? true : Boolean(b.requireSnapshot)
+  // 0.52/0.53 新增两个可覆盖口（原来只白名单透传固定几键，写进 budget.json 会被静默丢掉）：
+  //   requireFrameEvidence：帧证据闸开关（默认开；单测/纯数值单可关）
+  //   maxTicketBlocks：票面最多带上游 blocks 条数（默认 8）
+  const requireFrameEvidence = b.requireFrameEvidence === undefined ? true : Boolean(b.requireFrameEvidence)
+  const maxTicketBlocks = Number.isFinite(Number(b.maxTicketBlocks)) && Number(b.maxTicketBlocks) > 0 ? Math.round(Number(b.maxTicketBlocks)) : 8
+  // requireMapping：定稿判据要不要"公式 ↔ 画面上哪一幕"的映射表。**默认关**——
+  // 它是"可落地方案"的加强项，不是所有单都吃这套（老单/纯数值单会被它整单卡住）；开单时写 true 即启用。
+  const requireMapping = b.requireMapping === true
   const mode = String(b.mode || 'full')
-  return Object.assign({ research, maxRounds, useCritic, userReview, resupply, split, probe, requireSnapshot, mode }, b.exec && typeof b.exec === 'object' ? { exec: b.exec } : {})
+  return Object.assign({ research, maxRounds, useCritic, userReview, resupply, split, probe, requireSnapshot, requireFrameEvidence, maxTicketBlocks, requireMapping, mode }, b.exec && typeof b.exec === 'object' ? { exec: b.exec } : {})
 }
 
 // ── 面板吐槽（user-interrupt.jsonl）的消费 ───────────────────────────────
@@ -133,6 +304,23 @@ export function unconsumedInterrupts(dir, decide) {
 }
 
 export const checks = {
+  /**
+   * 交付形状闸（M5）：只看三件事里的两件——数量（该交的产物在不在）与格式（能不能解析）。
+   * 内容对不对不在这里判（那是 done() 的深检查与判据闸的事）。
+   * 产物缺失时按"合法为空"放行：真要是该交没交，agent 那一步的 done() 早就挡住了。
+   */
+  gateShape(dir, node) {
+    const a = (Array.isArray(node.accept) ? node.accept : [])[0]
+    if (!a) return ['闸没声明 accept：不知道要核上游哪份交付']
+    const p = j(dir, a.file)
+    if (!existsSync(p)) return []
+    let txt
+    try { txt = readFileSync(p, 'utf8') } catch { return ['上游交付 ' + a.file + ' 读不出（格式）'] }
+    try { JSON.parse(txt) } catch (e) {
+      return ['上游交付 ' + a.file + ' 不是合法 JSON（格式）：' + ((e && e.message) || String(e))]
+    }
+    return []
+  },
   userReview(dir) {
     const u = readJson(j(dir, 'user-review.json'))
     if (!u) return ['缺 user-review.json（用户参与评审，但没收到意见）']
@@ -303,6 +491,33 @@ export const checks = {
     if (a.changedApproach !== true && !String(a.note || '').trim()) out.push('没说明调查是否改变了做法')
     return out
   },
+  /**
+   * 串行调查的段门（0.52）：这一段在 research.json.stages.<key> 里必须交够东西，下一段才准开工。
+   * 判的不是「查得全不全」，而是「有没有把上一段当输入、有没有落地结论」：
+   *   summary 非空 + keyPoints ≥3（每条都要能被下一段翻成参数/判据）+ sources ≥1 + corrects[] 是数组。
+   * 缺 corrects 等于没检查过前一段 —— 串行的全部价值就在这一步，所以它是硬字段（没有就写 []）。
+   */
+  researchStage(dir, node) {
+    const key = String((node && node.stageKey) || '')
+    if (!key) return ['段门没拿到 stageKey（节点表写漏了）']
+    // 只对"这一段真的发过票"的单严格执行：夹具/老单会直接把 stages/*.json 标成 done 而不交段产物，
+    // 那种情况下卡在这里只会挡测试、挡不住任何真实问题。票是 step 出票时写的，跑过就一定在。
+    const workerId = String(node.id).replace(/-gate$/, '')
+    if (!existsSync(j(dir, TICKET_DIR, workerId + '.json'))) return []
+    const rj = readJson(j(dir, 'research.json'))
+    if (!rj) return ['缺 research.json']
+    const stages = rj.stages && typeof rj.stages === 'object' ? rj.stages : {}
+    const st = stages[key]
+    if (!st) return ['缺 stages.' + key + '（这一段没交自己的段产物）']
+    const out = []
+    if (!String(st.summary || '').trim()) out.push('stages.' + key + '.summary 为空')
+    const kp = Array.isArray(st.keyPoints) ? st.keyPoints.filter((x) => String(x || '').trim()) : []
+    if (kp.length < 3) out.push('stages.' + key + '.keyPoints 只有 ' + kp.length + ' 条（可落地的结论至少 3 条）')
+    const src = Array.isArray(st.sources) ? st.sources.filter((x) => String(x || '').trim()) : []
+    if (src.length < 1) out.push('stages.' + key + '.sources 为空（URL 或本地 path，至少 1 条）')
+    if (!Array.isArray(st.corrects)) out.push('stages.' + key + '.corrects 必须是数组（没有要纠的就写 []）')
+    return out
+  },
   intent(dir) {
     const i = readJson(j(dir, 'intent.json'))
     if (!i) return ['缺 intent.json']
@@ -316,6 +531,15 @@ export const checks = {
     ;(i.criteria || []).forEach((c) => {
       const id = c && c.id ? c.id : '(无id)'
       const meas = String((c && (c.howMeasured || c.how)) || '')
+      // 定稿判据也必须交代"怎么量"（2026-11-20 自检发现：这条只在第二轮转译里查，1.10 漏了，
+      // 于是「只有 target、没量法」的判据能一路走到验收）。manual/noMetric 另走下面两条分支。
+      // 只在"连指标名都没有、也没写量法"时才挡：写了 metric 的由 2.3 的 MEASURE_V 闸负责
+      // （内置量法有 20+ 种，1.10 这里不重复维护一份名单）。
+      const hasMetric = c && typeof c.metric === 'string' && c.metric.trim() !== ''
+      if (c && c.noMetric !== true && c.manual !== true && !hasMetric && !c.userWords && !meas.trim()) {
+        out.push(id + '：既没 metric、也没 userWords/howMeasured（这条判据到验收时没人知道该怎么量）')
+        return
+      }
       if (c && c.noMetric === true) { if (!meas.trim()) out.push(id + '：标了 noMetric 却没写理由'); return }
       // L1（2026-11-18）：profile 型判据——比"排列"而不是"总量"（行剖面/时间序列/树形……）
       // 目标不是数值而是一条参考序列 + 一个相关下限。图像只是首个实现，别的领域照同样的形状写提取器。
@@ -361,6 +585,25 @@ export const checks = {
         out.push(id + '：' + why)
       }
     })
+
+    // ── 可落地方案的硬证据（0.52）：判据必须能映射到「公式 ↔ 画面上哪一幕」。
+    // 用户 2026-11-27 的原话：改版的目的是把口头描述高质量翻译成可落地方案。
+    // 只写 target 不写"它对应画面上的什么、这个数怎么算出来的"，判据就退化成一串数字。
+    const map = Array.isArray(i.mapping) ? i.mapping : []
+    if (getBudget(dir).requireMapping !== true) {
+      // 没开 strict 就不查（见 budget.requireMapping 注释）；写了就照查，写错一样拦
+    } else if (map.length === 0) {
+      out.push('缺 mapping[]（每条判据 ↔ 公式 ↔ 画面上哪一幕；这是"可落地方案"的证据）')
+    } else {
+      const ids = new Set((i.criteria || []).map((c) => String((c && c.id) || '')))
+      map.forEach((m, k) => {
+        const ref = String((m && (m.criterion || m.id)) || '')
+        if (!ref) out.push('mapping[' + k + ']：没写 criterion（对哪条判据）')
+        else if (!ids.has(ref)) out.push('mapping[' + k + ']：' + ref + ' 对不上 criteria 里的 id')
+        if (!String((m && m.onScreen) || '').trim()) out.push('mapping[' + k + ']：缺 onScreen（画面上哪一幕）')
+        if (!String((m && (m.formula || m.how)) || '').trim()) out.push('mapping[' + k + ']：缺 formula（这个数怎么来的）')
+      })
+    }
 
     // ── 判据自查（第 1 天 hardening，2026-11-18）：量错了对象 / 换个阈值结论就翻 —— 不许开工
     {
@@ -457,7 +700,7 @@ export const checks = {
     const rules = execRules(getBudget(dir))
     // ── 上下文预算可校验（S2，2026-11-18）：执行员只许读票面声明的文件，交活时自报 readFiles[]
     if (rules.enforceReadFiles !== false) {
-      const allow = allowedReadPaths(dir, last)
+      const allow = allowedReadPaths(dir, node)
       if (!Array.isArray(last.readFiles)) {
         out.push('缺 readFiles[]：交活时列出你真读过的文件（票面声明之外的一律不许读）')
       } else {
@@ -554,6 +797,72 @@ export const checks = {
     if (v.runs !== true) out.push('没有确认能跑（编译/加载通过）')
     if (v.visible !== true) out.push('没有确认能看（有图或入口）')
 
+    // ── 帧证据闸（0.52）：帧要能自证「它是这一版代码出的」，不是上一版留下来的
+    // 血换来的：礁石前的海岸单 r2 帧与 r1 只差 0.076% —— 是旧态帧，判据全绿却等于没验收。
+    // 三条硬规矩（都可以显式豁免，但豁免必须写理由）：
+    //   ① 每个 verify.shots 的帧要有旁证 servedSha（哪一版代码出的）；跑 harness/framesha.mjs 就能补。
+    //   ② 帧旁证里的 sha256 必须等于文件真实 sha256（改过图/换过帧 = 旁证对不上）。
+    //   ③ 第 2 轮及以后，servedSha 不许与上一轮相同（除非 verify.shaUnchangedReason 写明"只改参数没改码"）；
+    //      若给了 frameEvidence.prevFrames，同机位帧的逐像素差异必须 >1%。
+    // 只在"真有轮次"的单上要求帧证据：rounds/ 都没有 = 初始化中的单/单测夹具，
+    // 逼它先交 servedSha 没有意义（也挡不住旧态帧，因为还没有"上一轮"可比）。
+    if ((Array.isArray(v.shots) && v.shots.length > 0)
+      && existsSync(j(dir, 'rounds'))
+      && getBudget(dir).requireFrameEvidence !== false) {
+      const fe = v.frameEvidence && typeof v.frameEvidence === 'object' ? v.frameEvidence : {}
+      const servedSha = String(v.servedSha || fe.servedSha || '').trim()
+      if (!servedSha) {
+        out.push('缺 servedSha（这帧是哪一版代码出的？跑 node harness/framesha.mjs --url <页面> 拿 sha，再写进 verify.servedSha）')
+      }
+      for (const s of (Array.isArray(v.shots) ? v.shots : [])) {
+        const name = String(s || '').trim()
+        if (!name) continue
+        const file = isAbsolute(name) ? name : j(dir, name)
+        if (!existsSync(file)) continue
+        const side = file + '.json'
+        if (!existsSync(side)) continue
+        try {
+          const sc = readJson(side) || {}
+          const real = createHash('sha256').update(readFileSync(file)).digest('hex')
+          const claimed = String(sc.sha256 || '').trim()
+          if (claimed && claimed !== real) out.push('帧旁证对不上：' + name + ' 的 .json 写 sha256=' + claimed.slice(0, 12) + '，文件实际=' + real.slice(0, 12) + '（换过帧没更新旁证，或旁证是旧帧的）')
+        } catch { /* 旁证读不出就当没有 */ }
+      }
+      const rn = Number(v.round) || 0
+      if (rn > 1 && servedSha) {
+        const prevV = readJson(j(dir, 'rounds', String(rn - 1).padStart(2, '0') + '.json')) || {}
+        const prevSha = String(prevV.servedSha || (prevV.verify && prevV.verify.servedSha) || '').trim()
+        if (prevSha && prevSha === servedSha && !String(v.shaUnchangedReason || '').trim()) {
+          out.push('本轮 servedSha 与上一轮相同（' + prevSha.slice(0, 12) + '）：这大概率是旧态帧'
+            + '——若确定只改了参数没改代码，写 verify.shaUnchangedReason 说明')
+        }
+      }
+      const prevFrames = Array.isArray(fe.prevFrames) ? fe.prevFrames : []
+      prevFrames.forEach((pf, i) => {
+        const name = String((v.shots || [])[i] || '').trim()
+        if (!name || !pf) return
+        const a = isAbsolute(name) ? name : j(dir, name)
+        const b = isAbsolute(String(pf)) ? String(pf) : j(dir, String(pf))
+        if (!existsSync(a) || !existsSync(b)) return
+        try {
+          const frac = frameDiff(decodePng(readFileSync(a)), decodePng(readFileSync(b))).frac
+          if (Number.isFinite(frac) && frac <= 0.01) out.push('帧与上一轮同机位几乎一样：' + name + ' 与 ' + pf + ' 只差 ' + (frac * 100).toFixed(2) + '%（>1% 才算新帧）')
+        } catch { /* 读不出就跳过 */ }
+      })
+    }
+
+    // ── 判据锁（0.52）：执行期改判据 = 换尺子去量成果，必须留理由
+    {
+      const lock = readJson(j(dir, 'criteria.lock.json'))
+      if (lock && lock.sha) {
+        const nowSha = criteriaSha(dir)
+        if (nowSha && nowSha !== String(lock.sha) && !String(v.criteriaChangeReason || '').trim()) {
+          out.push('判据被改过（定稿时 sha=' + String(lock.sha).slice(0, 8) + '，现在=' + nowSha.slice(0, 8)
+            + '）：执行期换尺子必须写 verify.criteriaChangeReason 说明为什么')
+        }
+      }
+    }
+
     // 结构指纹验收（L1+L2/L3，2026-11-18）：intent 里有 profile 判据时自动量候选剖面并比相关。
     // **候选剖面的来源与领域解耦**：
     //   ① verify.profiles[<metric>] —— 任意领域自己写的提取器（日志/时延/树形…），最通用；
@@ -603,6 +912,21 @@ export const checks = {
     for (const e of (Array.isArray(researchV.extracted) ? researchV.extracted : [])) {
       if (e && e.what && Number.isFinite(Number(e.min)) && Number.isFinite(Number(e.max))) bandsV.set(String(e.what), [Number(e.min), Number(e.max)])
     }
+    // 判据自带带子（2026-11-20）：有些指标**参考里根本量不出来**（垂度、帧间差异都是需求阈值），
+    // 硬要求"先量参考"就只能把它们降级成人工判据。改成允许判据自己声明 band：
+    //   { "id":"C5", "metric":"frameDeltaFrac", "band":{ "min":0.05, "max":1, "source":"需求+参考实测 0.21 的 1/4" } }
+    // 来源写进 verify 时由 verify.rationale 记录（谁定的、依据什么），不是拍脑袋。
+    const bandSources = {}
+    for (const c of (Array.isArray(intentV.criteria) ? intentV.criteria : [])) {
+      const b = c && c.band
+      if (!b || !Number.isFinite(Number(b.min)) || !Number.isFinite(Number(b.max))) continue
+      const m = String(c.metric || c.id || '')
+      if (!m) continue
+      // 判据显式声明了就**覆盖**参考带：参考带可能被垫片/口径污染（如 brightFrac 参考全 0），
+      // 而需求阈值是用户定的；两者冲突时以判据声明为准，并把来源记下来。
+      bandsV.set(m, [Number(b.min), Number(b.max)])
+      bandSources[m] = String(b.source || '判据自带')
+    }
     const MEASURE_V = {
       cloudDarkFrac: (f) => toneFractions(decodePng(readFileSync(f))).cloudDarkFrac,
       cloudBrightFrac: (f) => toneFractions(decodePng(readFileSync(f))).cloudBrightFrac,
@@ -618,23 +942,115 @@ export const checks = {
       p99: (f) => probeFile(f).p99,
       glowFrac: (f) => probeFile(f).glowFrac,
       brightFrac: (f) => probeFile(f).brightFrac,
+      // 地平线垂度（2026-11-19）：逐列找天空/地表分界 → 去趋势 → 取二次项，回到画面边缘的像素高度。
+      // 只对「只画球面」的 bare 帧有意义；有地形/海水的帧量到的是海面片边缘，不是星球地平线。
+      horizonSagPx: (f) => horizonSag(f).sagAtEdgePx,
+      // 高频噪点率（2026-11-19）：preflight/quick 早就在量它，但验收闸里没有 —— 于是"均值正常、
+      // 满屏雪花"的帧只要 mean 在带里就过闸（回放测试 B 例就是这么漏掉的）。
+      speckleRatio: (f) => speckleRatio(decodePng(readFileSync(f))),
+      foamShare: (f) => foamComponents(decodePng(readFileSync(f))).foamShare,
+      foamMeanComp: (f) => foamComponents(decodePng(readFileSync(f))).foamMeanComp,
+      foamMaxShare: (f) => foamComponents(decodePng(readFileSync(f))).foamMaxShare,
+      // 动态（2026-11-20）：要看"动没动"，必须至少两帧。verify.shots 里放 [t0, t1, ...]，
+      // 这两条量法取前两张做差 —— 单帧时明确报错，不静默给 0。
+      frameDeltaFrac: (f, ctx) => {
+        const shots = (ctx && ctx.shots) || []
+        const pick = (ctx && ctx.pick) || []
+        const a = shots[pick[0] !== undefined ? pick[0] : 0]
+        const b = shots[pick[1] !== undefined ? pick[1] : 1]
+        if (!a || !b) throw new Error('帧间差异要至少 2 张帧（判据写 frames:[i,j]，verify.shots 里要有这两张）')
+        return frameDiff(decodePng(readFileSync(a)), decodePng(readFileSync(b))).frac
+      },
+      frameDeltaMean: (f, ctx) => {
+        const shots = (ctx && ctx.shots) || []
+        const pick = (ctx && ctx.pick) || []
+        const a = shots[pick[0] !== undefined ? pick[0] : 0]
+        const b = shots[pick[1] !== undefined ? pick[1] : 1]
+        if (!a || !b) throw new Error('帧间差异要至少 2 张帧（判据写 frames:[i,j]，verify.shots 里要有这两张）')
+        return frameDiff(decodePng(readFileSync(a)), decodePng(readFileSync(b))).meanAbsDiff
+      },
     }
-    const shotV = shots.map((x) => String(x || '').trim()).filter(Boolean).map((n) => (isAbsolute(n) ? n : j(dir, n))).find((f) => existsSync(f))
+    // 全部存在的帧（多帧量法要用；shotV 仍是"第一张存在的"）
+    const shotVList = shots.map((x) => String(x || '').trim()).filter(Boolean)
+      .map((n) => (isAbsolute(n) ? n : j(dir, n))).filter((f) => existsSync(f))
+    const shotV = shotVList[0]
     if (shotV) {
+      const shotLabel = String(shotV).split(/[\\/]/).pop()
+      // ── 上屏自检（2026-11-19）：骨架没上屏 / 整帧基本是空的，不该靠人眼发现。
+      // 教训：11 轮里 9 轮在空转，根因是几何根本没进视场，而当时一直在调颜色和机位。
+      // 判据用「前景占比」（maskHealth 的主体掩膜）：<10% 就当没上屏。
+      if (v.lookAlive !== true) {
+        let mf = null
+        try { mf = maskHealth(decodePng(readFileSync(shotV))).maskFrac } catch { mf = null }
+        if (Number.isFinite(mf) && mf < 0.10) {
+          out.push('上屏自检不过：' + shotLabel + ' 前景占比 maskFrac=' + mf.toFixed(4) + '（下限 0.10）' +
+            ' —— 画面基本是空的：先查几何有没有进视场、相机是不是埋在地形里，别调颜色；'
+            + '如果这一帧本来就该是空的（对照帧），在 verify.json 写 lookAlive: true')
+        }
+      }
       for (const c of (Array.isArray(intentV.criteria) ? intentV.criteria : [])) {
         if (!c || String(c.kind || '') === 'profile') continue
+        if (c.manual === true) continue                     // 人工判据不进自动量测（走 manualSignoff）
         const metric = String(c.metric || c.id || '')
         const fn = MEASURE_V[metric]
         const band = bandsV.get(metric)
-        if (!fn || !band) continue
-        let v
-        try { v = Number(fn(shotV)) } catch { continue }
-        if (!Number.isFinite(v)) continue
+        if (!fn || !band) continue                          // 缺量法 / 缺带子由下面的「可量」闸统一报，别在这里重复
+        let val
+        // 量测抛错 / 量出非数值：以前是 continue（静默），等于把判据又变成摆设
+        // 判据自己声明用哪几张帧（2026-11-20，多帧/动态目标必需）：
+        //   c.frames: [1]       → 只量 verify.shots[1]（默认 [0]）
+        //   c.frames: [1,2]     → 两帧量法取这两个（如帧间差异）
+        //   c.aggregate:'median' → 对 frames 里每张各量一次再取中位（防单帧碰运气）
+        // 以前所有判据都量 shots[0]，于是"bare 帧量垂度 / 主帧量过曝 / 两帧量动态"三者互斥。
+        const pick = Array.isArray(c.frames) && c.frames.length ? c.frames.map((x) => Number(x)).filter((x) => Number.isInteger(x) && x >= 0) : [0]
+        const idxs = pick.filter((i) => i < shotVList.length)
+        if (!idxs.length) {
+          out.push('判据 ' + String(c.id || metric) + ' 指定的帧不存在：frames=' + JSON.stringify(c.frames) + '，verify.shots 只有 ' + shotVList.length + ' 张')
+          continue
+        }
+        try {
+          const ctx = { dir, shots: shotVList, pick, verify: v }
+          const vals = idxs.map((i) => Number(fn(shotVList[i], ctx)))
+          val = String(c.aggregate || '') === 'median'
+            ? (() => { const s = [...vals].sort((a, b) => a - b); return s.length % 2 ? s[(s.length - 1) >> 1] : (s[(s.length / 2) - 1] + s[s.length / 2]) / 2 })()
+            : vals[0]
+          if (vals.some((x) => !Number.isFinite(x))) val = NaN
+        } catch (e) {
+          out.push('判据 ' + String(c.id || metric) + ' 量测抛错：' + metric + ' —— ' + ((e && e.message) || String(e)))
+          continue
+        }
+        if (!Number.isFinite(val)) {
+          out.push('判据 ' + String(c.id || metric) + ' 量测结果不是数：' + metric + '=' + String(val))
+          continue
+        }
         const [lo, hi] = band
         const dirn = String(c.dir || 'two-sided')
-        const ok = dirn === 'lower' ? v <= hi : dirn === 'upper' ? v >= lo : (v >= lo && v <= hi)
+        // 方向语义（references/intent.md）：lower＝下限型（越大越好，必须 ≥ 参考下限）、
+        // upper＝上限型（越小越好，必须 ≤ 参考上限）、two-sided＝落在带内。
+        // 2026-11-19 修：这里原来把 lower/upper 写反了（lower 判 val<=hi、upper 判 val>=lo），
+        // 于是上限型判据只要 ≥ 下限就算"通过"——"垂度 ≤1px"这种会永远绿。
+        const ok = dirn === 'lower' ? val >= lo : dirn === 'upper' ? val <= hi : (val >= lo && val <= hi)
         if (!ok) {
-          out.push('判据 ' + String(c.id || metric) + ' 出带：' + metric + '=' + v.toFixed(4) + '（参考带 ' + lo + ' ~ ' + hi + '，方向 ' + dirn + '）')
+          out.push('判据 ' + String(c.id || metric) + ' 出带：' + metric + '=' + val.toFixed(4) + '（参考带 ' + lo + ' ~ ' + hi + '，方向 ' + dirn + '）')
+          continue
+        }
+        // 边缘通过（2026-11-19）：余量不到带宽的 5% 就不算"稳稳合格"。
+        // 来由：B 臂曾以 0.001 的余量过 C2/C3，看着绿、其实一碰就出带。
+        // 余量按方向算（2026-11-20 修）：单边判据只有"贴住那一边"才算危险。
+        // 原来一律用 min(v-lo, hi-v)/((hi-lo)/2)，对 upper 型（越小越好）是错的 ——
+        // 实测 brightFrac=0.0004、带 [0,0.02] 本是最优，却被判成"余量 4% 边缘通过"。
+        const span = hi - lo
+        const half = span / 2
+        if (half > 0) {
+          const margin = dirn === 'upper'
+            ? (hi - val) / span        // 越小越好：离上限的余量
+            : dirn === 'lower'
+              ? (val - lo) / span      // 越大越好：离下限的余量
+              : Math.min(val - lo, hi - val) / half
+          if (margin < 0.05) {
+            out.push('判据 ' + String(c.id || metric) + ' 边缘通过：' + metric + '=' + val.toFixed(4) +
+              '（参考带 ' + lo + ' ~ ' + hi + '，余量 ' + (margin * 100).toFixed(1) + '% < 5%）—— 不算稳，靶往带心挪或加一轮')
+          }
         }
       }
     }
@@ -651,10 +1067,18 @@ export const checks = {
         const isProfile = String(c.kind || '') === 'profile'
         if (c.manual === true) continue                    // 人工判据：走 verify.manualSignoff
         if (isProfile) continue                            // profile 有独立分支
-        if (metric && MEASURE_V[metric]) continue           // 内置量法
-        if (metric && Array.isArray(providedP[metric])) continue  // 自带提取器
-        out.push('判据 ' + String(c.id) + ' 没法量：metric=' + (metric || '(空)') +
-          ' 既没有内置量法、也没在 verify.profiles 里给提取器 → 这条判据无法验收，不许通过')
+        if (metric && Array.isArray(providedP[metric])) continue  // 自带提取器（剖面数组）
+        if (!metric || !MEASURE_V[metric]) {                // 内置量法都没有 → 没法量
+          out.push('判据 ' + String(c.id) + ' 没法量：metric=' + (metric || '(空)') +
+            ' 既没有内置量法、也没在 verify.profiles 里给提取器 → 这条判据无法验收，不许通过')
+          continue
+        }
+        // 有量法、没带子：这才是上一版漏掉的那半截（2026-11-19 补）。
+        // 以前量测循环里 `if (!fn || !band) continue`，判据照样"通过"——完成标准又一次形同虚设。
+        if (!bandsV.has(metric)) {
+          out.push('判据 ' + String(c.id) + ' 没有参考带：research.extracted 里没有 metric=' + metric +
+            ' 的 min/max —— 要么先把参考量出来（preflight --ref <参考素材>），要么把这条判据改成 manual: true 并在 verify.manualSignoff 签字')
+        }
       }
       if (Array.isArray(intentC.criteria)) {
         const manualIds = intentC.criteria.filter((c) => c && c.manual === true).map((c) => String(c.id))
@@ -709,6 +1133,26 @@ export const checks = {
     if (!String(m.chosen || '').trim()) out.push('没写 chosen（选了哪个变体/哪张票的结果）')
     if (!Array.isArray(m.evidence) || m.evidence.length === 0) out.push('缺 evidence[]（凭什么选它：数值/图/对照）')
     if (String(m.why || '').trim().length < 8) out.push('why 太短：要说清「为什么是它，不是别的」')
+    // 合并后整体误差不许上升（2026-11-19）：拆分票的意义是「每张票都比整个活小」，
+    // 合起来反而更差 = 白拆。只在两边都有数值时判，不靠猜、不凭空造数。
+    const errOf = (x) => {
+      if (x === null || x === undefined) return null
+      const raw = typeof x === 'number' ? x : (x.err !== undefined ? x.err : x.best !== undefined ? x.best : x.error)
+      const n = Number(raw)
+      return Number.isFinite(n) ? n : null
+    }
+    const ticketErrs = (Array.isArray(m.tickets) ? m.tickets : [])
+      .map((t) => ({ id: String((t && t.id) || '?'), err: errOf(t) }))
+      .filter((t) => t.err !== null)
+    const chosenErr = errOf(m.chosenErr !== undefined ? m.chosenErr : m.chosen)
+    if (chosenErr !== null && ticketErrs.length) {
+      const best = ticketErrs.reduce((a, b) => (b.err < a.err ? b : a))
+      if (chosenErr > best.err * 1.10 && !(chosenErr === 0 && best.err === 0)) {
+        const worse = best.err > 0 ? ((chosenErr / best.err - 1) * 100).toFixed(1) + '%' : '（最好的票 err=0）'
+        out.push('合并后整体误差上升：chosen err=' + chosenErr.toFixed(4) + ' 比最好的票 ' + best.id +
+          '（err=' + best.err.toFixed(4) + '）差 ' + worse + '（超 10%）—— 合并没带来收益，别用 chosen')
+      }
+    }
     return out
   },
   critiqued(dir) {
@@ -754,55 +1198,174 @@ const pushIf = (arr, cond, node) => { if (cond) arr.push(node) }
 export function phase1Nodes(budget) {
   const t = TIER[budget.research] ?? 2
   const n = []
-  n.push({ id: '1.1-preflight', kind: 'program', title: '量参考 / 建骨架', check: 'measured' })
-  n.push({ id: '1.2-translate1', kind: 'manager', title: '初轮需求转译（只看需求+实测）', check: 'draft1' })
+  // code = 这个节点在信号字典里的任务码（2026-11-19 M2）。信号文件带上它，
+  // 下游据此知道"上游交付时认为下一步该干什么"，也让坏码（不在字典里）能被当场挡住。
+  n.push({
+    id: '1.1-preflight', kind: 'program', check: 'measured', code: '010', nextCode: '103',
+    accept: [{ file: 'research.json', required: true }], transform: 'preflight',
+  })
+  n.push({ id: '1.2-translate1', kind: 'manager', check: 'draft1', code: '103' })
   // lite：标准已给全（判据+参考+配方都现成）时，跳过调研/吸收/二轮转译/确认——A/B 里这几步纯开销
   if (budget.mode === 'lite') {
-    n.push({ id: '1.10-translate3', kind: 'manager', title: '定稿判据（lite：跳过调研与二次转译）', check: 'intent' })
+    n.push({ id: '1.10-translate3', kind: 'manager', check: 'intent', code: '131' })
     return n
   }
-  pushIf(n, t >= 1, { id: '1.3-research-env', kind: 'worker', title: '调查员c：环境/工具/指南' })
-  pushIf(n, t >= 2, { id: '1.4-research-doc', kind: 'worker', title: '调查员a：技术文献（GitHub/论文/算法）' })
-  pushIf(n, t >= 3, { id: '1.5-research-ref', kind: 'worker', title: '调查员b：参考图/参考产品/现实知识' })
-  n.push({ id: '1.6-gate', kind: 'program', title: '调研闸：按预算档位核调研完整性', check: 'researchTier' })
-  n.push({ id: '1.7-absorb', kind: 'manager', title: '吸收调查结果', check: 'absorbed' })
-  n.push({ id: '1.8-translate2', kind: 'manager', title: '第二轮转译（吸收后）', check: 'draft2' })
-  n.push({ id: '1.9-confirm', kind: 'manager', title: '向用户确认意向', check: 'confirm' })
-  n.push({ id: '1.10-translate3', kind: 'manager', title: '第三轮转译（定稿判据）', check: 'intent' })
+  // ── 串行四段调查（0.52；用户 2026-11-27 定的改版）─────────────────────────
+  // 老版是三个并列调查员（环境 / 文献 / 参考各查一摊、互不读对方），代价是后一环纠不了前一环：
+  // 礁石单是主会话手工串行三段，才纠出「slope>0.55 触发率 0%」「湿痕记忆是空操作」两条致命输入；
+  // 并列版会把这两条原样照抄进方案，再白跑三轮。
+  // 新版固定顺序 现实 → 专业 → 前沿 → 环境：每段一张票，段后夹一个程序闸，
+  // 闸核 research.json.stages.<key> 交够没有（summary / keyPoints≥3 / sources≥1 / corrects[]），
+  // 不够就停在原地 —— 下一段不许开工。tier 只决定"这一段跑不跑"，不改变顺序。
+  const RESEARCH_STAGES = [
+    { key: 'reality', id: '1.3a-reality', code: '112', tier: 1 },
+    { key: 'domain', id: '1.3b-domain', code: '110', tier: 2 },
+    { key: 'frontier', id: '1.3c-frontier', code: '113', tier: 3 },
+    { key: 'env', id: '1.3d-env', code: '111', tier: 1 },
+  ]
+  for (const st of RESEARCH_STAGES) {
+    if (t < st.tier) continue
+    n.push({ id: st.id, kind: 'worker', code: st.code, stageKey: st.key })
+    n.push({
+      id: st.id + '-gate', kind: 'program', check: 'researchStage', code: '013', transform: 'passthrough',
+      accept: [{ file: 'research.json', required: true }], stageKey: st.key,
+      // virtual：段门是"程序衔接"，不该出现在 status/UI 的当前节点里（与 gateFor 的闸同口径），
+      // 由 runGates 透明跑掉；拦得住（走 425/打回），但人不该看到它。
+      virtual: true,
+    })
+  }
+  n.push({
+    id: '1.6-gate', kind: 'program', check: 'researchTier', code: '011', nextCode: '120',
+    accept: [{ file: 'research.json', required: true }], transform: 'gate',
+  })
+  n.push({ id: '1.7-absorb', kind: 'manager', check: 'absorbed', code: '120' })
+  n.push({ id: '1.8-translate2', kind: 'manager', check: 'draft2', code: '121' })
+  n.push({ id: '1.9-confirm', kind: 'manager', check: 'confirm', code: '130' })
+  n.push({ id: '1.10-translate3', kind: 'manager', check: 'intent', code: '131' })
   return n
 }
 
 export function roundNodes(r, budget) {
   const n = [
-    { id: '2.1-plan-r' + r, kind: 'manager', title: '列工单 + 配执行员', check: 'plan' }
+    { id: '2.1-plan-r' + r, kind: 'manager', check: 'plan', code: '300' }
   ]
   // budget.split：把一个大工单拆成 N 张窄票（每张自带上下文与验收），再各自派窄执行员
-  pushIf(n, budget.split, { id: '2.2a-split-r' + r, kind: 'manager', title: '拆窄票：每张只带自己的文件/参考切片/验收', check: 'split' })
-  n.push({ id: '2.2-exec-r' + r, kind: 'worker', title: '按工单执行', check: 'executed' })
-  pushIf(n, budget.split, { id: '2.4m-merge-r' + r, kind: 'manager', title: '合并选优：只拿产物与验收表，不拿代码', check: 'mergedTickets' })
-  n.push({ id: '2.3-verify-r' + r, kind: 'manager', title: '验收：能跑 / 能看', check: 'verified' })
-  pushIf(n, budget.useCritic && budget.mode !== 'lite', { id: '2.4-critique-r' + r, kind: 'worker', title: '观察员：逐条对判据评审', check: 'critiqued' })
-  pushIf(n, budget.userReview, { id: '2.4b-userreview-r' + r, kind: 'human', title: '用户评审（等人给意见）', check: 'userReview' })
-  n.push({ id: '2.5-decide-r' + r, kind: 'manager', title: '判断是否下一轮（吸收观察员/用户意见）', check: 'decided' })
+  pushIf(n, budget.split, { id: '2.2a-split-r' + r, kind: 'manager', check: 'split', code: '301' })
+  n.push({ id: '2.2-exec-r' + r, kind: 'worker', check: 'executed', code: '310' })
+  pushIf(n, budget.split, { id: '2.4m-merge-r' + r, kind: 'manager', check: 'mergedTickets', code: '321' })
+  n.push({ id: '2.3-verify-r' + r, kind: 'manager', check: 'verified', code: '320' })
+  pushIf(n, budget.useCritic && budget.mode !== 'lite', { id: '2.4-critique-r' + r, kind: 'worker', check: 'critiqued', code: '330' })
+  pushIf(n, budget.userReview, { id: '2.4b-userreview-r' + r, kind: 'human', check: 'userReview', code: '340' })
+  n.push({ id: '2.5-decide-r' + r, kind: 'manager', check: 'decided', code: '350' })
   // 只有  决定 next 才有意义：定向补调研 + 主Agent 转成下一轮需求
-  pushIf(n, budget.resupply, { id: '2.6-knowledge-r' + r, kind: 'worker', title: '补充知识调查（按本轮缺口定向查）', check: 'knowledge' })
-  pushIf(n, budget.resupply, { id: '2.7-absorb-r' + r, kind: 'manager', title: '吸收调研 → 输出下一轮需求', check: 'nextBrief' })
+  pushIf(n, budget.resupply, { id: '2.6-knowledge-r' + r, kind: 'worker', check: 'knowledge', code: '140' })
+  pushIf(n, budget.resupply, { id: '2.7-absorb-r' + r, kind: 'manager', check: 'nextBrief', code: '141' })
   return n
 }
 
 export function phase3Nodes() {
   return [
-    { id: '3.1-summarize', kind: 'manager', title: '写对用户的总结', check: 'summarized' },
-    { id: '3.2-deliver', kind: 'program', title: '产物齐全校验', check: 'delivered' }
+    { id: '3.1-summarize', kind: 'manager', check: 'summarized', code: '360' },
+    {
+      id: '3.2-deliver', kind: 'program', check: 'delivered', code: '361', nextCode: null,
+      accept: [{ file: 'deliver.json', required: true }], transform: 'deliver',
+    }
   ]
 }
 
+/**
+ * agent 节点交的那份产物（闸用它判断"形状对不对"，也用它当 blocks 的来源）。
+ * 声明在程序这一侧而不是 agent 侧：agent 不知道下游要什么，它只按票面交。
+ */
+const DELIVER_OF = [
+  [/^1\.2-translate1$/, 'intent.draft1.json'],
+  [/^1\.[345]-research-(env|doc|ref)$/, 'research.json'],
+  [/^1\.3[abcd]-(reality|domain|frontier|env)$/, 'research.json'],
+  [/^1\.7-absorb$/, 'absorbed.json'],
+  [/^1\.8-translate2$/, 'intent.draft2.json'],
+  [/^1\.9-confirm$/, 'intent.confirm.json'],
+  [/^1\.10-translate3$/, 'intent.json'],
+  [/^2\.1-plan-r\d+$/, 'plan.json'],
+  [/^2\.2a-split-r\d+$/, 'split.json'],
+  [/^2\.2-exec-r(\d+)$/, (m) => 'rounds/' + m[1].padStart(2, '0') + '.json'],
+  [/^2\.3-verify-r\d+$/, 'verify.json'],
+  [/^2\.4-critique-r\d+$/, 'review.json'],
+  [/^2\.4b-userreview-r\d+$/, 'user-review.json'],
+  [/^2\.5-decide-r\d+$/, 'decide.json'],
+  [/^2\.6-knowledge-r(\d+)$/, (m) => 'research.supplement-r' + m[1] + '.json'],
+  [/^2\.7-absorb-r\d+$/, 'nextRoundBrief.json'],
+  [/^3\.1-summarize$/, 'summary.json'],
+]
+
+export function deliverOf(nodeId) {
+  const id = String(nodeId || '')
+  for (const [re, f] of DELIVER_OF) {
+    const m = id.match(re)
+    if (m) return typeof f === 'function' ? f(m) : f
+  }
+  return null
+}
+
+/**
+ * 给一个 agent 节点造它的"前置程序闸"（M5，2026-11-19）。
+ * 结构铁律：每个 agent 前面必须有一个程序节点；两个 agent 之间不许直连。
+ * 闸只做三件事：数量（该交的产物在不在）、格式（能不能解析）、把产物摆成 blocks 给下游。
+ */
+function gateFor(node) {
+  const file = deliverOf(node.id)
+  return {
+    id: node.id + '-gate', kind: 'program',
+    check: 'gateShape', code: '013', nextCode: null, prevId: node.id,
+    accept: file ? [{ file, required: false }] : [], transform: 'passthrough',
+    // virtual：对外不可见。它是"程序衔接"的内部节点——currentNode / UI / 顺序闸看到的仍是原来的节点 id，
+    // 闸只在推进时由 step/done 内部执行（否则所有按 id 判定的地方都会被闸名污染）。
+    virtual: true,
+  }
+}
+
+/**
+ * 把节点表拍成 P/A 交替：每个 agent 后面接一个闸（除非后面本来就跟着程序节点）。
+ * 同时断言「不允许 A→A 相邻」——出现就说明有人往表里塞了直连，整条链路会失去证据链。
+ */
+function withGates(nodes) {
+  const raw = nodes.map((n) => ({ ...n }))
+  // 弄坏能红：故意漏插一个闸，制造一对相邻 agent，验证断言真的会炸
+  // （如果断言是死代码，这条 mutant 就会静默通过——那就等于没有断言）
+  let mutantSkip = process.env.SELFLOOP_TABLE_MUTANT === 'aa'
+  const out = []
+  raw.forEach((n, i) => {
+    out.push(n)
+    const next = raw[i + 1]
+    if (n.kind !== 'program' && next && next.kind !== 'program') {
+      if (mutantSkip) { mutantSkip = false; return }
+      const g = gateFor(n)
+      g.nextCode = next.code || null
+      out.push(g)
+    }
+  })
+  for (let i = 1; i < out.length; i += 1) {
+    if (out[i].kind !== 'program' && out[i - 1].kind !== 'program') {
+      throw new Error('节点表不合法：' + out[i - 1].id + ' → ' + out[i].id +
+        ' 是两个 agent 直连。每个 agent 前面必须有一个程序节点（详见 docs/program-node-contract-20261119.md 第十二节）')
+    }
+  }
+  return out
+}
+
+/**
+ * 节点表只剩 {id, code, kind, check, ...}；「这个节点叫什么、这个码让人干什么」
+ * 一律从信号字典取（M8）。所以改文案 = 改 signals.json，代码零改动。
+ */
 export function allNodes(dir) {
   const budget = getBudget(dir)
   const nodes = phase1Nodes(budget)
   for (let r = 1; r <= budget.maxRounds; r += 1) nodes.push(...roundNodes(r, budget))
   nodes.push(...phase3Nodes())
-  return { budget, nodes }
+  const withTitles = withGates(nodes).map((n) => {
+    const e = (signals.codes || {})[n.code] || {}
+    return { ...n, title: n.title || e.title || e.name || n.id, instr: e.instr || '' }
+  })
+  return { budget, nodes: withTitles }
 }
 
 function loadSignals(dir) {
@@ -825,7 +1388,9 @@ function loadSignals(dir) {
 function stalePhase3Signals(signals) {
   let lastPlanAt = 0
   for (const k of Object.keys(signals)) {
-    if (!k.startsWith('2.1-plan-r')) continue
+    // 只认「轮次节点」本身：startsWith 会把 2.1-plan-r1-gate 也算进来，
+    // 而闸信号的 at 比 3.1 晚时就会把 3.1 误判成过期（2026-11-23 由子代理发现）。
+    if (!/^2\.1-plan-r\d+$/.test(k)) continue
     const s = signals[k]
     if (!s || s.status !== 'done') continue
     const at = Date.parse(String(s.at || '')) || 0
@@ -840,15 +1405,16 @@ function stalePhase3Signals(signals) {
   return out
 }
 
-export function currentNode(dir) {
+/** 按 decide=stop 的规则筛出"这一遍还该看的节点"（后续轮整轮跳过、本轮 decide 后的补调研也跳过） */
+function visibleNodes(dir) {
   const { budget, nodes } = allNodes(dir)
   const signals = loadSignals(dir)
-  const stalePhase3 = stalePhase3Signals(signals)
   let stoppedAt = 0
   Object.keys(signals).forEach((k) => {
     const m = k.match(/^2\.5-decide-r(\d+)$/)
     if (m && signals[k].action === 'stop') stoppedAt = Math.max(stoppedAt, Number(m[1]))
   })
+  const out = []
   for (const n of nodes) {
     const rm = String(n.id).match(/-r(\d+)$/)
     if (rm && stoppedAt > 0) {
@@ -857,6 +1423,16 @@ export function currentNode(dir) {
       if (rr > stoppedAt) continue
       if (rr === stoppedAt && /^2\.(6|7)-/.test(String(n.id))) continue
     }
+    out.push(n)
+  }
+  return { budget, nodes: out, signals }
+}
+
+export function currentNode(dir) {
+  const { budget, nodes, signals } = visibleNodes(dir)
+  const stalePhase3 = stalePhase3Signals(signals)
+  for (const n of nodes) {
+    if (n.virtual) continue                       // 闸对外不可见（见 gateFor 里的 virtual 说明）
     let s = signals[n.id]
     if (s && stalePhase3[n.id]) s = undefined
     if (!s || s.status !== 'done') return { node: n, signals, budget }
@@ -864,9 +1440,57 @@ export function currentNode(dir) {
   return { node: null, signals, budget }
 }
 
+/**
+ * 当前节点之前、还没跑过的闸（virtual 程序节点）。
+ * 它们由 step/done 在推进时顺手跑掉——对使用者来说，节点序列和改造前一模一样。
+ */
+export function pendingGates(dir) {
+  const { nodes, signals } = visibleNodes(dir)
+  const cur = currentNode(dir).node
+  const limit = cur ? nodes.findIndex((n) => n.id === cur.id) : nodes.length
+  const out = []
+  for (let i = 0; i < limit; i += 1) {
+    const n = nodes[i]
+    if (!n.virtual) continue
+    const s = signals[n.id]
+    if (s && s.status === 'done') continue
+    out.push(n)
+  }
+  return out
+}
+
+/** 节点在字典里的任务码（找不到就回 001 通用开工码；码本身合不合法由信号校验管） */
+function codeOfStage(dir, stage) {
+  try {
+    const { nodes } = allNodes(dir)
+    const n = nodes.find((x) => x.id === stage)
+    return (n && n.code) || '001'
+  } catch { return '001' }
+}
+
+/**
+ * 上游信号里的码必须合法（M2，2026-11-19）。
+ * 码是给下游的指令，坏码比没码更危险：下游会照着不存在的指令干活，事后极难查。
+ * 老 run 的信号没有 code 字段 → 放行（按 001 处理），只挡"写了但写错"的。
+ */
+function upstreamCodeProblems(dir, node) {
+  const { nodes } = allNodes(dir)
+  const idx = nodes.findIndex((x) => x.id === node.id)
+  const sig = loadSignals(dir)
+  const out = []
+  for (const n of nodes.slice(0, Math.max(0, idx))) {
+    const s = sig[n.id]
+    if (!s || s.status !== 'done' || s.code === undefined) continue
+    const bad = codeProblems(s.code)
+    if (bad.length) out.push('上游 ' + n.id + ' 的码 ' + s.code + ' 不合法：' + bad.join('；'))
+  }
+  return out
+}
+
 function writeSignal(dir, stage, st, extra) {
   mkdirSync(j(dir, STAGE_DIR), { recursive: true })
-  writeFileSync(j(dir, STAGE_DIR, stage + '.json'), JSON.stringify(Object.assign({ stage, status: st, by: 'pipeline', at: new Date().toISOString() }, extra || {}), null, 2), 'utf8')
+  const rec = Object.assign({ stage, status: st, code: codeOfStage(dir, stage), by: 'pipeline', at: new Date().toISOString() }, extra || {})
+  writeFileSync(j(dir, STAGE_DIR, stage + '.json'), JSON.stringify(rec, null, 2), 'utf8')
 }
 
 function status(dir) {
@@ -964,20 +1588,12 @@ function clearActive(dir) {
 /** 消费 UI 写下来的东西：意向答案并入确认单、吐槽并入用户评审。 */
 function absorbUiArtifacts(dir, stageId) {
   const notes = []
-  // 1.9：意向确认单 + 面板提交的答案
-  if (/^1\.9-confirm$/.test(stageId)) {
-    const answers = readJson(j(dir, 'intent.confirm.answers.json'))
-    const confirm = readJson(j(dir, 'intent.confirm.json'))
-    if (answers && Array.isArray(answers.answers) && answers.answers.length && confirm) {
-      confirm.answers = answers.answers
-      confirm.decisions = Object.assign({}, confirm.decisions || {}, {
-        source: answers.whoDecided === 'user' ? 'user(ui)' : 'default(no-ui)',
-        answers: answers.answers,
-        answeredAt: answers.at,
-      })
-      writeFileSync(j(dir, 'intent.confirm.json'), JSON.stringify(confirm, null, 2), 'utf8')
-      notes.push('意向答案已并入 intent.confirm.json（source=' + confirm.decisions.source + '，' + answers.answers.length + ' 条）')
-    }
+  // 等用户输入的节点（USER_INPUT 注册表）：答案并入产物。
+  // 以前这里写死 1.9 —— 现在表驱动，加一个"要用户拍板"的节点只改表（P1，2026-11-23）。
+  const uiSpec = userInputSpecOf(stageId)
+  if (uiSpec) {
+    const note = mergeUserAnswers(dir, uiSpec)
+    if (note) notes.push(note)
   }
   // 2.5：把还没被消费的面板吐槽并进 decide.gapsForNextRound
   // （吐槽不能只挂在 2.4b 一个钩子上：预算里 userReview=false 时 2.4b 根本不存在）
@@ -1096,8 +1712,25 @@ function hintsFor(dir, node) {
  * 执行员「允许读」的路径（S2）：窄票的 files+refs，其次 plan 的 orders[].files，最后 intent 的图锚。
  * 空集合表示"票面没声明"，此时不拦（免得老 run 全被挡）。
  */
-function allowedReadPaths(dir) {
+function allowedReadPaths(dir, node) {
   const out = []
+  // 票面 blocks 里给的文件本来就在它手上（M7）：这些优先算"允许读"
+  if (node) {
+    try {
+      const { nodes } = allNodes(dir)
+      const idx = nodes.findIndex((n) => n.id === node.id)
+      for (let i = idx - 1; i >= 0; i -= 1) {
+        if (nodes[i].kind !== 'program') continue
+        const o = j(dir, 'flow', nodes[i].id, 'out.json')
+        if (!existsSync(o)) continue
+        const od = readJson(o) || {}
+        for (const b of (Array.isArray(od.blocks) ? od.blocks : [])) {
+          if (b && b.content && b.content.kind === 'file' && b.content.value) out.push(String(b.content.value))
+        }
+        break
+      }
+    } catch { /* 拿不到就当没这块 */ }
+  }
   const sp = readJson(j(dir, 'split.json'))
   if (sp && Array.isArray(sp.tasks)) {
     for (const t of sp.tasks) {
@@ -1145,16 +1778,110 @@ function contractLines(contract, extra) {
   return L.join('\n')
 }
 
+/**
+ * 找当前 agent 节点的"上游程序节点"（M4，2026-11-19）。
+ * 结构铁律：每个 agent 前面必须有一个程序节点。票面里的 blocks 只能来自它的 out.json，
+ * 不能来自任何一个上游 agent —— 这就是"严禁 A→A 直连"在数据层的落地。
+ * 往前找最近的 program 节点；中间若夹着 agent 节点，说明节点表还没排成交替（M5 补）。
+ */
+function upstreamProgramOf(nodes, node) {
+  const idx = nodes.findIndex((n) => n.id === node.id)
+  for (let i = idx - 1; i >= 0; i -= 1) {
+    if (nodes[i].kind === 'program') return nodes[i]
+  }
+  return null
+}
+
+/** 这个程序节点被打了多少次回（读 flow/<id>/reject.json 的 retry，+1 即为本次） */
+function retryOf(dir, nodeId) {
+  try {
+    const p = j(dir, 'flow', nodeId, 'reject.json')
+    if (!existsSync(p)) return 0
+    const r = readJson(p) || {}
+    return Number(r.retry || 0) + 1
+  } catch { return 0 }
+}
+
+/**
+ * 判据指纹（0.52）：把 intent.criteria 整份哈希一遍。
+ * 用途：定稿那一刻钉住它（criteria.lock.json），2.3 验收时再算一次 —— 执行期换尺子必须留理由。
+ */
+function criteriaSha(dir) {
+  try {
+    const it = readJson(j(dir, 'intent.json')) || {}
+    const c = Array.isArray(it.criteria) ? it.criteria : []
+    return createHash('sha256').update(JSON.stringify(c)).digest('hex').slice(0, 16)
+  } catch { return '' }
+}
+
+/**
+ * 1.1-preflight 自愈（0.52，2026-11-27 礁石单实况）：
+ * research.json 本来是 preflight.mjs 自己写的骨架。老版发现它缺了只记 425 重试两次，
+ * 消息里连「该跑哪条命令」都没有 ⇒ 整单在门口空转，没人知道（retries=2 就是这么来的）。
+ * 现在：缺它、refs/ 里又真有参考图 → 当场替它跑一次 preflight 生成骨架，再照常判闸。
+ * 只在 1.1-preflight 上生效；跑挂了不硬闯，原样交回 425 那条路。
+ */
+function selfHealPreflight(dir, node) {
+  if (String(node && node.id) !== '1.1-preflight') return false
+  if (existsSync(j(dir, 'research.json'))) return false
+  const refs = j(dir, 'refs')
+  let imgs = []
+  try { imgs = readdirSync(refs).filter((f) => /\.(png|jpe?g|webp)$/i.test(f)) } catch { return false }
+  if (!imgs.length) return false
+  const script = join(HARNESS_DIR, 'preflight.mjs')
+  if (!existsSync(script)) return false
+  const args = [script, '--run', dir, '--ref', refs]
+  let r = spawnSync(process.execPath, args, { encoding: 'utf8', timeout: 180000, cwd: HARNESS_DIR })
+  // 某些沙箱里 spawnSync 的管道会 EPERM：退化成不抓输出再跑一次（自愈优先于日志好看）
+  if (r && r.error && /EPERM|EACCES/i.test(String(r.error.message || r.error))) {
+    r = spawnSync(process.execPath, args, { stdio: 'ignore', timeout: 180000, cwd: HARNESS_DIR })
+  }
+  const made = existsSync(j(dir, 'research.json'))
+  console.log('  · 1.1-preflight 自愈：' + (made
+    ? '用 refs/ 里 ' + imgs.length + ' 张参考跑出了 research.json 骨架'
+    : 'preflight 跑了但没生成 research.json（不拦，按原路径报 425）'))
+  // 量具自检（0.52）：参考图先过一遍全部量法，量不出来的指标不许当判据。
+  // 血换来的：量具本身撒过三次谎（solidity 没乘 alpha、tri 恒 1,013,831、pushQuad 少传 UV ⇒ NaN）。
+  if (made) {
+    try {
+      const doc = join(HARNESS_DIR, 'doctor.mjs')
+      if (existsSync(doc)) {
+        let d = spawnSync(process.execPath, [doc, '--refs', refs, '--json'], { encoding: 'utf8', timeout: 240000, cwd: HARNESS_DIR })
+        if (d && d.error) d = spawnSync(process.execPath, [doc, '--refs', refs, '--json'], { stdio: 'ignore', timeout: 240000, cwd: HARNESS_DIR })
+        const txt = d && d.stdout ? String(d.stdout) : ''
+        if (txt.trim()) {
+          writeFileSync(j(dir, 'magnet-check.json'), txt, 'utf8')
+          console.log('  · 量具自检：refs 全部量法结果写进 magnet-check.json')
+        }
+      }
+    } catch { /* 自检失败不影响主流程 */ }
+  }
+  return made
+}
+
 function step(dir) {
+  // 迟到的用户答案先补并（节点已完成也不丢答案；幂等）
+  {
+    const late = syncLateAnswers(dir)
+    late.forEach((n) => console.log('  · ' + n))
+  }
   for (let guard = 0; guard < 60; guard += 1) {
-    const { node } = currentNode(dir)
+    // 先把挡在路上的闸跑掉（它们对外不可见，跑完之后 currentNode 才是"人该干活的那一节"）
+    const gateRes = runGates(dir)
+    if (!gateRes.ok) return 1
+    const node = currentNode(dir).node
     if (!node) { console.log('全部完成'); return 0 }
+    const upBad = upstreamCodeProblems(dir, node)
+    if (upBad.length) { console.log('上游信号不合法，停下（没推进任何节点）：\n  ' + upBad.join('\n  ')); return 1 }
     if (node.kind === 'program') {
-      const fn = checks[node.check]
-      const problems = fn ? fn(dir, node) : []
-      if (problems.length) { writeSignal(dir, node.id, 'failed', { problems }); console.log(node.id + ' 未通过：\n  ' + problems.join('\n  ')); return 1 }
-      writeSignal(dir, node.id, 'done')
-      console.log(node.id + ' 通过')
+      // 五段式（2026-11-19 M3）：Accept → Check → Reject → Transform → Submit，
+      // 产物落 flow/<id>/（accept/check/reject/out），下游只认 out.json。
+      const retry = retryOf(dir, node.id)
+      try { selfHealPreflight(dir, node) } catch (e) { console.log('  · preflight 自愈失败（不拦）：' + String((e && e.message) || e)) }
+      const res = runProgram(node, dir, { check: checks[node.check], retry })
+      if (!res.ok) { handleProgramFail(dir, node, res, retry); return 1 }
+      writeSignal(dir, node.id, 'done', { out: 'flow/' + node.id + '/out.json' })
+      console.log(node.id + ' 通过（blocks ' + (res.out ? res.out.blocks.length : 0) + ' 条 → flow/' + node.id + '/out.json）')
       continue
     }
     // 交活前自查（2026-11-18）：把「交活才报」的字段问题提前到**出票那一刻**说，不拦。
@@ -1175,17 +1902,106 @@ function step(dir) {
           mustProduce: { variants: rules.minVariants, abFrames: rules.requireAB ? 1 : 0 },
         }
       : {}
-    const ticket = { stage: node.id, kind: node.kind, title: node.title, check: node.check, ...(node.kind === 'manager' && hasForm(node.id) ? { form: j(dir, 'forms', node.id + '.json') } : {}), prompt: contractLines(contract, { allowed: isExec ? allowedReadPaths(dir) : [], narrow }) + ticketFor(dir, node), ...contract }
+    // 票面里的 blocks 只来自上游程序节点的 out.json（M4）：agent 不该直接从别的 agent 那里拿东西
+    const upProg = upstreamProgramOf(allNodes(dir).nodes, node)
+    let blocks = []
+    let upstreamOut = null
+    let ticketBlocksNote = null
+    if (upProg) {
+      const outPath = j(dir, 'flow', upProg.id, 'out.json')
+      if (existsSync(outPath)) {
+        try {
+          const o = readJson(outPath) || {}
+          const all = Array.isArray(o.blocks) ? o.blocks : []
+          // 票面瘦身（0.53，用户成本口径）：上游 blocks 最多带 8 条（budget.maxTicketBlocks 可调），
+          // 其余本来就能从 out.json 里按需切片读。一条 blocks 动辄几百字 —— 全塞进票面，
+          // 等于每张票都把同一大坨重新付一遍；缓存只救"完全相同的前缀"，救不了这种每次都变的正文。
+          const cap = Number(getBudget(dir).maxTicketBlocks) || 8
+          blocks = all.slice(0, cap)
+          if (all.length > cap) {
+            ticketBlocksNote = '上游 blocks 共 ' + all.length + ' 条，票面只带前 ' + cap + ' 条；其余按需读 flow/' + upProg.id + '/out.json / research.json（别整份灌进上下文）'
+          }
+          upstreamOut = 'flow/' + upProg.id + '/out.json'
+        } catch { blocks = [] }
+      }
+    }
+    // 返工单：上次这个节点被打回的原因（没有就是 null）。agent 只看到"我自己的"返工单。
+    let rework = null
+    try {
+      const rp = j(dir, 'rework', node.id + '.json')
+      if (existsSync(rp)) rework = readJson(rp)
+    } catch { rework = null }
+    const ticket = {
+      stage: node.id, kind: node.kind, title: node.title, check: node.check, code: node.code,
+      instr: node.instr, upstreamOut, blocks, rework, blocksNote: ticketBlocksNote,
+      // 表单对所有节点类型一视同仁：只要有定义就发表（原来只给 manager，human/worker 拿不到表）
+      ...(hasForm(node.id) ? { form: j(dir, 'forms', node.id + '.json') } : {}),
+      // executor（M7）：manager 由主 Agent 接着做（它带着自己的记忆），worker 必须开干净上下文。
+      // 主 Agent 同样不许打探子代理——票里不出现任何同事信息。
+      executor: node.kind === 'worker' ? 'sub' : node.kind === 'human' ? 'human' : 'main',
+      prompt: contractLines(contract, { allowed: isExec ? allowedReadPaths(dir, node) : [], narrow }) + ticketFor(dir, node),
+      ...contract,
+    }
     mkdirSync(j(dir, TICKET_DIR), { recursive: true })
     touchActive(dir, node.id, node.kind)
     const p = j(dir, TICKET_DIR, node.id + '.json')
     writeFileSync(p, JSON.stringify(ticket, null, 2), 'utf8')
-    if (node.kind === 'manager' && hasForm(node.id)) {
+    if (hasForm(node.id)) {
       const formPath = writeBlankForm(dir, node.id)
-      console.log('表单：' + formPath + '（必办事项，填不完不放行）')
+      if (!isFormFilled(dir, node.id)) console.log('表单：' + formPath + '（必办事项，填不完不放行）')
+    }
+    // ── 等用户输入的节点（P1）：答案齐了就自动交活，不再等 agent 手动 done ──
+    // 与 human 节点「表单即产物」同构：用户答完，就是这一节拍过板了。
+    // 顺序上放在出票 + active.json 之后：没自动交活时，票和 active 都还在，人和 agent 看到的仍是老样子。
+    const uiSpec = userInputSpecOf(node.id)
+    if (uiSpec) {
+      const ui = userInputState(dir, uiSpec)
+      if (ui.present && ui.complete) {
+        // 表单是 manager 的必办事项：没填完不代它交活（交活的老路径也要求它），
+        // 这里只提前说一声，落到下面正常的出票流程。
+        const formPending = node.kind !== 'human' && hasForm(node.id) && !isFormFilled(dir, node.id)
+        if (formPending) {
+          console.log('用户答案已齐（' + uiSpec.answers + '），但表单 forms/' + node.id + '.json 还没填完 → 补完表后会自动交活')
+        } else {
+          const merged = mergeUserAnswers(dir, uiSpec)
+          if (merged) console.log('  · ' + merged)
+          const rc = done(dir, node.id)
+          if (rc === 0) {
+            console.log('用户答案齐了 → ' + node.id + ' 自动交活，继续推进')
+            return step(dir)
+          }
+          console.log('答案齐了但 ' + node.id + ' 没通过程序核对（见上面的原因），仍按正常节点等人处理')
+        }
+      } else if (ui.present) {
+        console.log('等待用户：' + node.id + '（' + uiSpec.answers + ' 还差 ' + ui.missing.length + ' 题：' + ui.missing.join('、') + '）')
+        console.log('  每题都要有 chosen；齐了程序会自动交活并继续。票：' + p)
+        return 11
+      } else if (ui.asked) {
+        // 2026-11-23 真机：agent 已经把问题写好（mergeInto 里有 questions），但用户还没答。
+        // 以前这里没有分支 → 落回"需要执行节点"（exit 10），于是票泵一直催 agent，
+        // 而 agent 手动 done 又会被闸挡住 → 死循环。正确语义是「已经出题了，等用户」。
+        console.log('等待用户：' + node.id + '（问题已出在 ' + uiSpec.mergeInto + '，等用户答题）')
+        console.log('  用户答完（' + uiSpec.answers + '）程序会自动交活并继续；别手动 done（会被这道闸挡住）')
+        return 11
+      }
     }
     if (node.kind === 'human') {
-      console.log('等待用户：' + node.id + '（把用户的评审意见写进 user-review.json 后调 done）')
+      // 人节点：**表单即产物**。用户把表填满 = 这一节已经拍过板，
+      // 由程序自己把表单转成产物并继续推进 —— 不再依赖 agent 在场手写 JSON
+      // （2026-11-20 事故：口头问答之后没人调 done，整条链停在"等人"）。
+      if (isFormFilled(dir, node.id)) {
+        const artifact = formToArtifact(dir, node.id, { shot: firstShotOf(dir) })
+        const artPath = j(dir, HUMAN_ARTIFactOf(node))
+        writeFileSync(artPath, JSON.stringify(artifact, null, 2) + '\n', 'utf8')
+        console.log('用户已提交表单 → 写成 ' + HUMAN_ARTIFactOf(node) + '（' + artifact.comments.length + ' 条意见）')
+        const rc = done(dir, node.id)
+        if (rc === 0) {
+          console.log('人节点已完成，继续推进')
+          return step(dir)
+        }
+        return rc
+      }
+      console.log('等待用户：' + node.id + '（填 forms/' + node.id + '.json 后程序会自动续推）')
       console.log('  票：' + p)
       return 11
     }
@@ -1197,23 +2013,221 @@ function step(dir) {
   return 1
 }
 
+/**
+ * 交活前先把"挡在路上的程序节点"跑掉（M5）。
+ * 节点表改成 P/A 交替之后，agent 交完 1.2 到当前节点之间会多出 1.2-gate；
+ * 程序节点不需要人，所以这里按 step 的口径直接推进它们——中途被拦就如实报，不硬闯。
+ */
+/** 打回上限：连续打回这么多次还没改好，就停下等人（别无限来回，等于活锁） */
+const MAX_RETRY = Number(process.env.SELFLOOP_MAX_RETRY || 2)
+
+/**
+ * 打回上游（M6，2026-11-19）。
+ * 以前的 failed 信号只是让节点原地卡住——上游根本不知道自己的东西被打回，
+ * 于是"打回"变成了"卡死"。现在要把它变成一次真正的回退：
+ *   ① 删掉上游 agent 的 done 信号（currentNode 自然回退）；
+ *   ② 写 rework/<上游id>.json（它下次拿票时上下文里有）；
+ *   ③ 本节点留 failed 记录（code + reasons + 第几次）。
+ * 超过 MAX_RETRY 就不再回退，改标 blocked 叫人。
+ */
+function reworkUpstream(dir, node, reasons, code, retry) {
+  const { nodes } = allNodes(dir)
+  const idx = nodes.findIndex((n) => n.id === node.id)
+  let upId = node.prevId || null
+  if (!upId) {
+    for (let i = idx - 1; i >= 0; i -= 1) {
+      if (nodes[i].kind !== 'program') { upId = nodes[i].id; break }
+    }
+  }
+  if (!upId) return null
+  const sigPath = j(dir, STAGE_DIR, upId + '.json')
+  try { if (existsSync(sigPath)) rmSync(sigPath) } catch { /* 删不掉就留着，下面照写返工单 */ }
+  mkdirSync(j(dir, 'rework'), { recursive: true })
+  writeFileSync(j(dir, 'rework', upId + '.json'), JSON.stringify({
+    to: upId, from: node.id, code, reasons, retry, at: new Date().toISOString(),
+  }, null, 2) + '\n', 'utf8')
+  return upId
+}
+
+// ── 程序节点失败的两类（P2，2026-11-23）────────────────────────────────────
+// 事故：3.2-deliver 在 deliver.json 落盘前就被跑了一遍 → Accept 缺文件 → 立刻 reworkUpstream，
+// 把 3.1 的 done 撤掉，上一节的活白干（一次实测发生两次，还得重交）。
+// 现在区分：
+//   · **缺上游产物**（problems 形如「缺 <file>」）→ 可重试：不碰上游 done，记一次 retry，宽限期后再判；
+//     宽限期过仍缺才回退上游（那时候"它真的没交"才成立）。
+//   · **内容不合格**（值不对 / 结构不对 / 有产物但空）→ 维持老行为：立刻回退上游。
+// 缺产物的独立码：signals.json 的 425 UPSTREAM_PENDING（4xx 段，retryable:true）。
+const DEFAULT_RETRY_GRACE_MS = 120000
+/** 「缺 <file>」这一形态 —— 只认 problems 的开头，后面可以带括号说明。 */
+const MISSING_ARTIFACT_RE = /^缺\s+([^\s（(，,。]+)/
+
+/** 从 problems 里抽出"缺哪些上游产物"；不是缺产物的条目不算进来。 */
+export function missingArtifactsOf(problems) {
+  const out = []
+  for (const p of (Array.isArray(problems) ? problems : [])) {
+    const m = String(p).match(MISSING_ARTIFACT_RE)
+    if (m) out.push(m[1])
+  }
+  return out
+}
+
+/** 宽限期：budget.retryGraceMs 优先，其次 SELFLOOP_RETRY_GRACE_MS，默认 120 秒。 */
+function retryGraceMs(dir) {
+  const b = readJson(j(dir, 'budget.json')) || {}
+  const n = Number(b.retryGraceMs)
+  if (Number.isFinite(n) && n >= 0) return n
+  const e = Number(process.env.SELFLOOP_RETRY_GRACE_MS)
+  return Number.isFinite(e) && e >= 0 ? e : DEFAULT_RETRY_GRACE_MS
+}
+
+/** 程序节点被拦的统一处理：先分类，再决定「记 retry 等一会儿」还是「打回上游」。 */
+function handleProgramFail(dir, node, res, retry) {
+  const problems = Array.isArray(res.problems) ? res.problems : []
+  const missing = missingArtifactsOf(problems)
+  // 只有**全部**问题都是"缺产物"才算可重试：混着内容问题时，等也等不出合格
+  const allMissing = missing.length > 0 && missing.length === problems.length
+  let code = res.code
+  let grace = 0
+  let retries = 0
+  let since = ''
+  let waited = 0
+  if (allMissing) {
+    code = '425'
+    const prev = readJson(j(dir, STAGE_DIR, node.id + '.json')) || {}
+    const isRetry = prev.code === '425' || prev.code === 425
+    retries = (isRetry ? (Number(prev.retries) || 0) : 0) + 1
+    since = isRetry && prev.since ? String(prev.since) : new Date().toISOString()
+    grace = retryGraceMs(dir)
+    const sinceMs = Date.parse(since)
+    waited = Number.isFinite(sinceMs) ? Math.max(0, Date.now() - sinceMs) : 0
+    // 第一次缺 = 上游可能只是还没落盘（抢跑），先记 retry；之后要等宽限期过才算真的没交
+    if (!isRetry || waited < grace) {
+      const record = { code: '425', problems, missing, retries, since, graceMs: grace, waitedMs: waited }
+      writeSignal(dir, node.id, 'retry', record)
+      try {
+        const fd = j(dir, 'flow', node.id)
+        mkdirSync(fd, { recursive: true })
+        writeFileSync(j(fd, 'retry.json'), JSON.stringify(record, null, 2) + '\n', 'utf8')
+      } catch { /* 证据写不下不影响判定 */ }
+      console.log(node.id + ' 缺上游产物（code 425，可重试）：' + missing.join('、'))
+      console.log('  · 不回退上游：这类失败通常是"上游还没落盘"（抢跑）。宽限 '
+        + Math.floor(grace / 1000) + ' 秒内再判，已记 retries=' + retries)
+      // 两个层次各说各的：程序层证据（flow/<id>/reject.json）由五段式执行器写的粗码仍是 code 420
+      // （"缺 / 不合格"），信号层用 425 把"缺产物"细分出来 —— 别让看日志的人以为两处打架。
+      console.log('  · 程序层证据 flow/' + node.id + '/reject.json 仍是 code 420（粗分类），信号层用 425 细分；'
+        + '宽限期过仍缺才打回上游（retry.json 里留着这次判定）')
+      return false
+    }
+  }
+  const blocked = retry >= MAX_RETRY
+  let from = null
+  if (!blocked) from = reworkUpstream(dir, node, problems, code, retry)
+  writeSignal(dir, node.id, 'failed', Object.assign({
+    problems, code, retry, blocked, reworkTo: from,
+  }, allMissing ? { missing, retries, since, graceMs: grace, waitedMs: waited } : {}))
+  if (allMissing) {
+    console.log(node.id + ' 宽限期过了仍缺上游产物（code 425，已等 ' + Math.floor(waited / 1000) + ' 秒，retries=' + retries + '）：\n  '
+      + problems.join('\n  '))
+  } else {
+    console.log(node.id + ' 未通过（code ' + code + '，第 ' + (retry + 1) + ' 次）：\n  ' + problems.join('\n  '))
+  }
+  console.log('  证据：flow/' + node.id + '/{accept,check,reject}.json')
+  if (blocked) console.log('  已连续打回 ' + MAX_RETRY + ' 轮仍不合格 → blocked：先停下等人，别再自动回退')
+  else if (from) console.log('  已打回上游 ' + from + '：返工单 rework/' + from + '.json（它下次拿票会看到原因）')
+  return blocked
+}
+
+/** 把当前节点之前的闸按顺序跑掉（五段式）。被拦就如实返回，不硬闯。 */
+function runGates(dir, quiet) {
+  for (let guard = 0; guard < 60; guard += 1) {
+    const gates = pendingGates(dir)
+    if (!gates.length) return { ok: true }
+    const g = gates[0]
+    const retry = retryOf(dir, g.id)
+    const res = runProgram(g, dir, { check: checks[g.check], retry })
+    if (!res.ok) {
+      const blocked = handleProgramFail(dir, g, res, retry)
+      return { ok: false, node: g.id, code: res.code, problems: res.problems, blocked }
+    }
+    writeSignal(dir, g.id, 'done', { out: 'flow/' + g.id + '/out.json' })
+  }
+  return { ok: true }
+}
+
+/** 这个节点是否已经交过活（信号 status=done）。 */
+function isSignalDone(dir, stageId) {
+  const rec = readJson(j(dir, STAGE_DIR, stageId + '.json'))
+  return Boolean(rec && rec.status === 'done')
+}
+
 function done(dir, stageId) {
   const { nodes } = allNodes(dir)
   const node = nodes.find((x) => x.id === stageId)
   if (!node) { console.log('未知节点：' + stageId); return 2 }
+  const pre = runGates(dir)
+  if (!pre.ok) return 1
+  // 幂等（P1）：等用户输入的节点可能已经被 step 自动交活了，agent 再手动交一遍不算错，
+  // 也不能把答案并第二遍（重复提交同一份答案 = 什么都不发生）。
+  const uiDone = userInputSpecOf(stageId)
+  if (uiDone && isSignalDone(dir, stageId)) {
+    const merged = mergeUserAnswers(dir, uiDone)
+    if (merged) console.log('  · ' + merged)
+    console.log(stageId + ' 已经交过活（幂等：同一份答案重复并入不产生重复条目）')
+    return 0
+  }
   // 顺序闸：只能交「当前节点」，不许提前交活（2026-11-16 实测：1.1 没跑就能交 1.2）
   const cur = currentNode(dir).node
   if (!cur || cur.id !== stageId) {
     console.log('顺序不对：当前节点是 ' + (cur ? cur.id : '(已完成)') + '，不是 ' + stageId + '。上游信号没到，不许提前交活。')
     return 3
   }
+  // 用户输入节点（1.9 这类）：**不许 agent 手动 done 抢在用户答题之前**。
+  // 2026-11-23 真机：主 Agent 提前 done，13 分钟后用户才答题 —— 答案落在文件里、却没人消费，
+  // 用户看到的现象是「我明明提交了，它又说我没回复」。这类节点该由 step 在答案齐了之后自动完成。
+  {
+    const spec = userInputSpecOf(node.id)
+    if (spec) {
+      const ans = readJson(j(dir, spec.answers))
+      const answers = (ans && Array.isArray(ans.answers)) ? ans.answers : []
+      const conf = readJson(j(dir, spec.mergeInto)) || {}
+      const qs = Array.isArray(conf.questions) ? conf.questions : []
+      const chosen = new Set(answers.map((a) => String(a && a.id)))
+      const missing = qs.filter((q) => q && q.id && !chosen.has(String(q.id)))
+      if (answers.length === 0 || missing.length) {
+        console.log(node.id + ' 先别手动交活：这是「等用户拍板」的节点，由程序在答案齐了之后自动完成。')
+        console.log('  还差：' + (answers.length === 0 ? '用户还没答任何题' : missing.map((q) => q.id).join('、')))
+        console.log('  正确做法：把问题写进 ' + spec.mergeInto + '，然后等用户答题（票泵会自己推进）')
+        return 3
+      }
+    }
+  }
+  const upBadDone = upstreamCodeProblems(dir, node)
+  if (upBadDone.length) { console.log(stageId + ' 不收：上游信号不合法\n  ' + upBadDone.join('\n  ')); return 1 }
+  syncLateAnswers(dir).forEach((n) => console.log('  · ' + n))
+  stampFormProvenance(dir, stageId)
   const absorbed = absorbUiArtifacts(dir, stageId)
   if (absorbed.length) absorbed.forEach((n) => console.log('  · ' + n))
   const fn = checks[node.check]
   const problems = fn ? fn(dir, node) : []
-  // 主Agent 节点：表单必填项一项都不能空（不控质量，只防遗漏）
-  if (node.kind === 'manager' && hasForm(node.id)) problems.push(...checkForm(dir, node.id))
+  // 表单必填项一项都不能空（不控质量，只防遗漏）。
+  // 2026-11-20：从「只查 manager」放宽到「有表单定义就查」——调查员(worker)原来票面写着
+  // "填不完不放行"、程序却根本不校验，等于自欺。
+  // 人节点例外：它的表单只是**一种输入通道**（用户填表 → 程序转产物），
+  // agent 手写 user-review.json 的老路径必须继续可用，所以人节点查的是产物而不是表单。
+  if (hasForm(node.id) && node.kind !== 'human') problems.push(...checkForm(dir, node.id))
   if (problems.length) { writeSignal(dir, stageId, 'failed', { problems }); console.log(stageId + ' 产物不合格，卡住：\n  ' + problems.join('\n  ')); return 1 }
+  // 判据锁（0.52）：1.10 定稿那一刻把 criteria 钉住；只记第一次，返工重定稿不覆盖（要改就写理由）
+  if (stageId === '1.10-translate3') {
+    const lockPath = j(dir, 'criteria.lock.json')
+    if (!existsSync(lockPath)) {
+      const it = readJson(j(dir, 'intent.json')) || {}
+      writeFileSync(lockPath, JSON.stringify({
+        at: new Date().toISOString(), sha: criteriaSha(dir),
+        count: Array.isArray(it.criteria) ? it.criteria.length : 0,
+      }, null, 2) + '\n', 'utf8')
+      console.log('  · 判据锁：已记 criteria.lock.json（执行期改判据要在 verify.criteriaChangeReason 里写理由）')
+    }
+  }
   // 交活即快照：2.2 交活、2.3 验收交活都核一遍（缺件写 verify.caveat，不拦）
   const snapRound = stageId.match(/^2\.(?:2-exec|3-verify)-r(\d+)$/)
   if (snapRound) {
@@ -1246,6 +2260,21 @@ function done(dir, stageId) {
     archiveRoundArtifact(dir, stageId, 'intent.confirm.json')
     if (existsSync(j(dir, 'intent.confirm.answers.json'))) archiveRoundArtifact(dir, stageId, 'intent.confirm.answers.json')
     if (existsSync(j(dir, 'user-interrupt.jsonl'))) archiveRoundArtifact(dir, stageId, 'user-interrupt.jsonl')
+  }
+  // 2.7 吸收完 → 顺手生成调研摘要（U3）：下一轮执行员默认读 brief，不必整份灌 research.json。
+  // 失败只告警：摘要没生成最多让执行员多读一点，不该挡住流程。
+  if (/^2\.7-absorb-r\d+$/.test(stageId)) {
+    try {
+      const b = writeBrief(dir)
+      if (b) {
+        console.log('  · 调研摘要：' + BRIEF_FILE + '（findings ' + b.brief.counts.findingsKept + '/'
+          + b.brief.counts.findingsTotal + ' 条' + (b.written ? '，已更新' : '，无变化') + '）')
+      } else {
+        console.log('  · 没有 research.json，跳过调研摘要')
+      }
+    } catch (e) {
+      console.warn('  调研摘要生成失败（不影响流程）：' + ((e && e.message) || e))
+    }
   }
   console.log(stageId + ' 通过程序核对')
   const next = currentNode(dir).node

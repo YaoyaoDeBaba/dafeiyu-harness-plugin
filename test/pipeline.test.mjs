@@ -31,9 +31,9 @@ const ids = (dir) => {
 test('① 默认预算：research=high、1 轮、观察员开；节点表含 1.3/1.4/2.4', () => {
   const dir = makeRun()
   const list = ids(dir)
-  assert.ok(list.includes('1.3-research-env'))
-  assert.ok(list.includes('1.4-research-doc'))
-  assert.ok(!list.includes('1.5-research-ref'), 'high 档不含参考调查')
+  assert.ok(list.includes('1.3a-reality'))
+  assert.ok(list.includes('1.3b-domain'))
+  assert.ok(!list.includes('1.3c-frontier'), 'high 档不含参考调查')
   assert.ok(!list.includes('2.4-critique-r1'), '观察员默认关')
   assert.ok(!list.includes('2.2-exec-r2'), '默认只 1 轮')
 })
@@ -41,16 +41,16 @@ test('① 默认预算：research=high、1 轮、观察员开；节点表含 1.3
 test('② low 档：跳过全部调查，只剩转译与执行', () => {
   const dir = makeRun({ research: 'low', maxRounds: 1, useCritic: true })
   const list = ids(dir)
-  for (const id of ['1.3-research-env', '1.4-research-doc', '1.5-research-ref']) assert.ok(!list.includes(id), id + ' 不该出现')
+  for (const id of ['1.3a-reality', '1.3b-domain', '1.3c-frontier']) assert.ok(!list.includes(id), id + ' 不该出现')
   assert.ok(list.includes('1.6-gate'), '闸仍在（只是档位低）')
 })
 
 test('③ mid 档：只有环境调查；max 档三个调查员都在', () => {
   const mid = ids(makeRun({ research: 'mid', maxRounds: 1, useCritic: true }))
-  assert.ok(mid.includes('1.3-research-env'))
-  assert.ok(!mid.includes('1.4-research-doc'))
+  assert.ok(mid.includes('1.3a-reality'))
+  assert.ok(!mid.includes('1.3b-domain'))
   const max = ids(makeRun({ research: 'max', maxRounds: 1, useCritic: true }))
-  assert.ok(max.includes('1.3-research-env') && max.includes('1.4-research-doc') && max.includes('1.5-research-ref'))
+  assert.ok(max.includes('1.3a-reality') && max.includes('1.3b-domain') && max.includes('1.3c-frontier'))
 })
 
 test('④ maxRounds=2 → 生成两轮；useCritic=false → 没有评审节点', () => {
@@ -69,11 +69,18 @@ test('⑤ step：1.1 自动过（量过参考），停在 1.2 出票 exit 10', (
 
 test('⑥ 调研闸（1.6-gate）：mid 档缺 environment finding 时卡住', () => {
   const dir = makeRun({ research: 'mid', maxRounds: 1, useCritic: true })
-  // 手动把 1.2~1.5 全部标记完成，直接撞闸
+  // 手动把 mid 档的两段（现实 + 环境）标记完成，直接撞闸
+  // 0.52 起是串行四段：mid 只跑 1.3a-reality 与 1.3d-env，域/前沿两段在 mid 不下发
   mkdirSync(join(dir, 'stages'), { recursive: true })
-  for (const id of ['1.1-preflight', '1.2-translate1', '1.3-research-env', '1.4-research-doc', '1.5-research-ref']) {
+  for (const id of ['1.1-preflight', '1.2-translate1', '1.3a-reality', '1.3d-env']) {
     writeFileSync(join(dir, 'stages', id + '.json'), JSON.stringify({ stage: id, status: 'done', at: new Date().toISOString() }))
   }
+  // 0.52 的段闸会核 research.json.stages.<key>：两段都写齐，才轮得到"缺 environment finding"这条
+  const seg = (k) => ({ summary: k + ' 段小结', keyPoints: ['a', 'b', 'c'], sources: ['http://example.com/' + k], corrects: [] })
+  writeFileSync(join(dir, 'research.json'), JSON.stringify({
+    schema: 'research/1', findings: [], extracted: [],
+    stages: { reality: seg('reality'), env: seg('env') },
+  }, null, 2))
   const r = run('step', '--run', dir)
   assert.equal(r.status, 1)
   assert.match(r.stdout, /environment/)
@@ -83,8 +90,14 @@ test('⑦ decide stop → 后续轮次被跳过，直接进交付阶段', () => 
   const dir = makeRun({ research: 'high', maxRounds: 2, useCritic: true })
   mkdirSync(join(dir, 'stages'), { recursive: true })
   const done = (id, extra) => writeFileSync(join(dir, 'stages', id + '.json'), JSON.stringify(Object.assign({ stage: id, status: 'done' }, extra || {})))
+  // 段闸要 research.json.stages（high 档三段：现实 / 专业 / 环境）
+  const seg = (k) => ({ summary: k + ' 段小结', keyPoints: ['a', 'b', 'c'], sources: ['http://example.com/' + k], corrects: [] })
+  writeFileSync(join(dir, 'research.json'), JSON.stringify({
+    schema: 'research/1', findings: [], extracted: [],
+    stages: { reality: seg('reality'), domain: seg('domain'), env: seg('env') },
+  }, null, 2))
   // 阶段 1 全部完成
-  for (const id of ['1.1-preflight', '1.2-translate1', '1.3-research-env', '1.4-research-doc', '1.6-gate', '1.7-absorb', '1.8-translate2', '1.9-confirm', '1.10-translate3']) done(id)
+  for (const id of ['1.1-preflight', '1.2-translate1', '1.3a-reality', '1.3b-domain', '1.3d-env', '1.6-gate', '1.7-absorb', '1.8-translate2', '1.9-confirm', '1.10-translate3']) done(id)
   // 第 1 轮全部完成，且决定不再来一轮
   for (const id of ['2.1-plan-r1', '2.2-exec-r1', '2.3-verify-r1', '2.4-critique-r1']) done(id)
   done('2.5-decide-r1', { action: 'stop' })

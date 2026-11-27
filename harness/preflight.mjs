@@ -17,7 +17,9 @@
 // 退出码：0 = 可以开工；2 = 参数不对；3 = 还没调研完；4 = 还没写 intent
 import { mkdirSync, writeFileSync, existsSync, readFileSync, statSync, readdirSync } from 'node:fs'
 import { join, resolve, basename } from 'node:path'
-import { probeFile, summarize } from './ref-probe.mjs'
+import { probeFile, summarize, decodePng as decodeRefPng, backgroundShare } from './ref-probe.mjs'
+/** 参考帧"疑似垫片"清单（真画面占比 < 70%）：模块级，量测阶段 push、汇总阶段打印 */
+const paddingWarn = []
 const MASK_MODE = process.argv.includes('--mask-auto') || argVal('mask-auto', '') === '1' ? 'auto' : 'fixed'
 
 function argVal(k, d) { const i = process.argv.indexOf('--' + k); return i >= 0 && process.argv[i + 1] ? process.argv[i + 1] : d }
@@ -51,7 +53,17 @@ if (refArg && !checkOnly) {
   const profiles = []
   const structs = []
   for (const f of files) {
-    try { rows.push(probeFile(f, { top })) } catch { /* 跳过非 8bit/非 PNG */ }
+    try {
+    rows.push(probeFile(f, { top }))
+    // 通用告警：参考帧是不是「真画面 + 纯色垫片」的截图。
+    // 是的话亮度/结构标量全被稀释，必须先裁边再量（否则判据从一开头就错了）。
+    try {
+      const bg = backgroundShare(decodeRefPng(readFileSync(f)))
+      if (bg && bg.share >= 0.3) {
+        paddingWarn.push(f.split(/[\\/]/).pop() + '：' + (bg.share * 100).toFixed(0) + '% 是背景色 rgb(' + bg.color.join(',') + ')')
+      }
+    } catch { /* 读不出来就不告警 */ }
+  } catch { /* 跳过非 8bit/非 PNG */ }
     // 结构指纹（L2）：行剖面是 profile 型；质心/留白/bbox 是标量型
     try {
       profiles.push(profileFromFile(f, 64, Number(argVal('profile-top', '1')), MASK_MODE === 'auto' ? 'auto' : 0.10))
@@ -171,6 +183,12 @@ if (measured && measured.profiles && measured.profiles.length) {
 if (measured && measured.count === 1) {
   console.log('  ⚠ 只量了 1 张。若参考是序列（refs/ 里有多张），先把目录指给 --ref 量分布：')
   console.log('    node harness/preflight.mjs --run <run> --ref <refs 目录>  —— 否则阈值会被锁死在这一帧上')
+}
+// 参考帧垫片告警（通用）：真画面占比 < 70% 时，亮度/结构标量会被背景稀释
+if (paddingWarn.length) {
+  console.log('⚠ 参考帧疑似带垫片（纯色背景）：')
+  for (const w of paddingWarn) console.log('    · ' + w)
+  console.log('    这些数（mean/p95/glowFrac/topCoverage/rowProfile）是被稀释后的值 —— 先裁边再 --ref 重量，别直接当带子用')
 }
 console.log('调研: findings ' + f.length + ' / 带URL ' + url.length + ' / used ' + used.length + ' / 可核(opensource·paper) ' + verified.length)
 console.log('intent: ' + (intentReady ? '已确认，可开工' : '未完成（restate / criteria / anchors / confirmed）'))

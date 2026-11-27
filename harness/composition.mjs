@@ -366,3 +366,66 @@ export function maskSensitivity(img, thr = 0.10) {
   const delta = Math.max(Math.abs(lo - mid), Math.abs(hi - mid)) / Math.max(1e-6, mid)
   return { thr: base, fracLo: lo, fracMid: mid, fracHi: hi, delta }
 }
+
+// ── 地平线垂度（2026-11-19）：量"星球地表在画面上的弯"——「50m 视线看不出弧度」这类判据的量法
+//
+// 做法（从 _exp/planet-lab/_sag.mjs 搬进来，原来只是实验室脚本）：
+//   逐列找「天空→地表」分界行 → 对分界拟合直线 → 残差里再拟合 x² 项 → 乘回 (W/2)² = 画面边缘的垂度像素。
+// 前提：帧里必须有天空。只画球面、不画地形/海水的 bare 帧才量得准；
+// 带地形噪声的帧，逐列分界会被山脊/海面片带走，量到的是别人的边，不是星球地平线（实战里踩过：3.25px 是海面片边缘）。
+export function horizonSag(fileOrImg) {
+  const img = typeof fileOrImg === 'string' ? decodePng(readFileSync(fileOrImg)) : fileOrImg
+  const { width: W, height: H, channels: C, data: D } = img
+  const ys = []
+  for (let x = 0; x < W; x += 2) {
+    let hit = -1
+    for (let y = 2; y < H - 2; y++) {
+      const i = (y * W + x) * C, j = ((y + 3) * W + x) * C
+      const a = (D[i] + D[i + 1] + D[i + 2]) / 3, b = (D[j] + D[j + 1] + D[j + 2]) / 3
+      // 天空蓝且亮、地表暖且暗：看「蓝-红」差在纵向跨过阈值
+      const bl = (D[i + 2] - D[i]) - (D[j + 2] - D[j])
+      if (bl > 18 && a > b) { hit = y; break }
+    }
+    if (hit > 0) ys.push([x, hit])
+  }
+  // 分界点少于 20 列：这帧没有可量的地平线（全天空/全地面/糊成一团），别硬凑一个数出来
+  if (ys.length < 20) return { ok: false, columns: ys.length, sagAtEdgePx: null }
+  const n = ys.length
+  const sx = ys.reduce((s, p) => s + p[0], 0), sy = ys.reduce((s, p) => s + p[1], 0)
+  const sxx = ys.reduce((s, p) => s + p[0] * p[0], 0), sxy = ys.reduce((s, p) => s + p[0] * p[1], 0)
+  const k = (n * sxy - sx * sy) / (n * sxx - sx * sx), b = (sy - k * sx) / n
+  let maxDev = 0
+  for (const [x, y] of ys) maxDev = Math.max(maxDev, Math.abs(y - (k * x + b)))
+  const dev = ys.map(([x, y]) => [x, y - (k * x + b)])
+  const mx = dev.reduce((s, p) => s + p[0], 0) / n
+  let num = 0, den = 0
+  for (const [x, d] of dev) { num += d * (x - mx) * (x - mx); den += Math.pow(x - mx, 4) }
+  const curv = num / den
+  const sagPx = Math.abs(curv) * Math.pow(W / 2, 2)
+  return { ok: true, columns: n, slope: +k.toFixed(4), maxDevPx: +maxDev.toFixed(2), sagAtEdgePx: +sagPx.toFixed(2) }
+}
+
+/**
+ * 帧间差异（2026-11-20）：给"动态"目标用的通用量法。
+ *
+ * 为什么单列：判据一直在单帧上量，于是「要动起来」这类需求无从验收 ——
+ * 一张静止帧的 mean/brightFrac 可以完全达标，画面却一动不动。
+ * 口径：两张同尺寸帧的逐像素亮度差 → { meanAbsDiff, frac }，frac = 差异 > thr 的像素占比。
+ * 尺寸不同直接抛错（那是量法问题，不该静默返回 0）。
+ */
+export function frameDiff(a, b, thr = 0.02) {
+  const { width: aw, height: ah } = a
+  const { width: bw, height: bh } = b
+  if (aw !== bw || ah !== bh) throw new Error('两帧尺寸不同：' + aw + 'x' + ah + ' vs ' + bw + 'x' + bh)
+  const la = a.lum || lumaOf(a).lum
+  const lb = b.lum || lumaOf(b).lum
+  let sum = 0
+  let hit = 0
+  const n = aw * ah
+  for (let i = 0; i < n; i += 1) {
+    const d = Math.abs(la[i] - lb[i])
+    sum += d
+    if (d > thr) hit += 1
+  }
+  return { meanAbsDiff: n ? sum / n : 0, frac: n ? hit / n : 0 }
+}

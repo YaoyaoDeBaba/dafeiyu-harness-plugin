@@ -83,7 +83,7 @@ test('④ 日志领域端到端：给"均匀散布"的剖面 → 2.3 挡住（�
   const ref = logBurstProfile(clustered, { from: 200, to: 200 + 39 * 1200 })
   const dir = makeRun('logBurst', ref, 0.9)
   writeFileSync(join(dir, 'verify.json'), JSON.stringify({
-    runs: true, visible: true, shots: [],
+    runs: true, visible: true, servedSha: 'TEST0000SERVED', shots: [],
     profiles: { logBurst: logBurstProfile(uniform, { from: 200, to: 200 + 39 * 1200 }) },
   }))
   const r = run('done', '--run', dir, '--stage', '2.3-verify-r1')
@@ -95,7 +95,7 @@ test('⑤ 时延领域端到端：给"抖动"的剖面 → 挡住；给"冷启"�
   const ref = latencyProfile(coldStart, { bins: 32 })
   const dir = makeRun('latency', ref, 0.9)
   writeFileSync(join(dir, 'verify.json'), JSON.stringify({
-    runs: true, visible: true, shots: [],
+    runs: true, visible: true, servedSha: 'TEST0000SERVED', shots: [],
     profiles: { latency: latencyProfile(jittery, { bins: 32 }) },
   }))
   const bad = run('done', '--run', dir, '--stage', '2.3-verify-r1')
@@ -103,7 +103,7 @@ test('⑤ 时延领域端到端：给"抖动"的剖面 → 挡住；给"冷启"�
   assert.match(bad.stdout, /排列与参考不像：latency/)
 
   writeFileSync(join(dir, 'verify.json'), JSON.stringify({
-    runs: true, visible: true, shots: [],
+    runs: true, visible: true, servedSha: 'TEST0000SERVED', shots: [],
     profiles: { latency: latencyProfile(coldStart, { bins: 32 }) },
   }))
   const good = run('done', '--run', dir, '--stage', '2.3-verify-r1')
@@ -113,7 +113,7 @@ test('⑤ 时延领域端到端：给"抖动"的剖面 → 挡住；给"冷启"�
 test('⑥ 给了 profile 判据却没给剖面 → 说清「既没给也不能自动抽」', () => {
   const ref = logBurstProfile(clustered, { from: 200, to: 200 + 39 * 1200 })
   const dir = makeRun('logBurst', ref, 0.9)
-  writeFileSync(join(dir, 'verify.json'), JSON.stringify({ runs: true, visible: true, shots: [] }))
+  writeFileSync(join(dir, 'verify.json'), JSON.stringify({ runs: true, visible: true, servedSha: 'TEST0000SERVED', shots: [] }))
   const r = run('done', '--run', dir, '--stage', '2.3-verify-r1')
   assert.equal(r.status, 1, r.stdout)
   assert.match(r.stdout, /verify.profiles/)

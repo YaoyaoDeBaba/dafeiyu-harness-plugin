@@ -87,13 +87,13 @@ test('GET /window：worker 站未交活 → 关（交付前不弹吐槽）', asy
   const dir = fixture()
   // 1.1 是 program、1.2 是 manager，要让当前站落到 worker（1.3 调查员c）
   writeFileSync(join(dir, 'stages', '1.2-translate1.json'), JSON.stringify({ stage: '1.2-translate1', status: 'done' }))
-  writeFileSync(join(dir, 'tickets', '1.3-research-env.json'), JSON.stringify({ stage: '1.3-research-env' }))
+  writeFileSync(join(dir, 'tickets', '1.3a-reality.json'), JSON.stringify({ stage: '1.3a-reality' }))
   const s = await boot(dir)
   try {
     const { body } = await get(s.port, ROUTES.window)
     assert.equal(body.open, false, '交付前 worker 站不弹吐槽')
     assert.equal(body.reason, 'waiting-first-delivery')
-    assert.equal(body.stage, '1.3-research-env')
+    assert.equal(body.stage, '1.3a-reality')
   } finally {
     await s.close()
   }

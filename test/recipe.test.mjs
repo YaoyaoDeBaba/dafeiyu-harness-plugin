@@ -43,7 +43,7 @@ function makeGateRun(withRecipe, research = 'high') {
     findings: baseFindings(withRecipe),
     extracted: [{ what: 'sigma_m', value: 0.05, min: 0.04, max: 0.06 }],
   }))
-  for (const id of ['1.1-preflight', '1.2-translate1', '1.3-research-env', '1.4-research-doc']) {
+  for (const id of ['1.1-preflight', '1.2-translate1', '1.3a-reality', '1.3b-domain', '1.3d-env']) {
     writeFileSync(join(dir, 'stages', id + '.json'), JSON.stringify({ stage: id, status: 'done' }))
   }
   return dir

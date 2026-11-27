@@ -15,7 +15,7 @@ function fixture() {
   mkdirSync(join(dir, 'tickets'), { recursive: true })
   writeFileSync(join(dir, 'budget.json'), JSON.stringify({ research: 'low', maxRounds: 1, useCritic: false, userReview: false, resupply: false }))
   writeFileSync(join(dir, 'requirement.md'), '# 需求\n\n把雷云做得像参考片那样翻涌\n')
-  const done = ['1.1-preflight','1.2-translate1','1.3-research-env','1.6-gate','1.7-absorb','1.8-translate2','1.9-confirm','1.10-translate3','2.1-plan-r1']
+  const done = ['1.1-preflight','1.2-translate1','1.3a-reality','1.6-gate','1.7-absorb','1.8-translate2','1.9-confirm','1.10-translate3','2.1-plan-r1']
   for (const id of done) writeFileSync(join(dir, 'stages', id + '.json'), JSON.stringify({ stage: id, status: 'done' }))
   writeFileSync(join(dir, 'tickets', '2.2-exec-r1.json'), JSON.stringify({ stage: '2.2-exec-r1' }))
   return dir

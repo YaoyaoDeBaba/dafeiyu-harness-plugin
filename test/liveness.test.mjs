@@ -191,7 +191,7 @@ test('⑨ 2.3 验收：缺快照三件套 → 硬拦（以前只写 caveat，等
     writeFileSync(join(dir, 'stages', id + '.json'), JSON.stringify({ stage: id, status: 'done' }))
   }
   writeFileSync(join(dir, 'rounds', '01.json'), JSON.stringify({ changes: ['x'], shot: 'a.png' }))
-  writeFileSync(join(dir, 'verify.json'), JSON.stringify({ runs: true, visible: true, shots: [] }))
+  writeFileSync(join(dir, 'verify.json'), JSON.stringify({ runs: true, visible: true, servedSha: 'TEST0000SERVED', shots: [] }))
   const r = run('done', '--run', dir, '--stage', '2.3-verify-r1')
   assert.equal(r.status, 1, r.stdout)
   assert.match(r.stdout, /快照不全/)
@@ -210,7 +210,7 @@ test('⑩ budget.requireSnapshot=false → 老 run 退路', () => {
     writeFileSync(join(dir, 'stages', id + '.json'), JSON.stringify({ stage: id, status: 'done' }))
   }
   writeFileSync(join(dir, 'rounds', '01.json'), JSON.stringify({ changes: ['x'], shot: 'a.png' }))
-  writeFileSync(join(dir, 'verify.json'), JSON.stringify({ runs: true, visible: true, shots: [] }))
+  writeFileSync(join(dir, 'verify.json'), JSON.stringify({ runs: true, visible: true, servedSha: 'TEST0000SERVED', shots: [] }))
   mkdirSync(join(dir, 'forms'), { recursive: true })
   writeFileSync(join(dir, 'forms', '2.3-verify-r1.json'), JSON.stringify({ stage: '2.3-verify-r1', fields: [
     { id: 'runsEvidence', type: 'text', value: 'ok' }, { id: 'visibleEvidence', type: 'text', value: 'ok' },
@@ -241,7 +241,7 @@ function verifyRun(band) {
     writeFileSync(join(dir, 'stages', id + '.json'), JSON.stringify({ stage: id, status: 'done' }))
   }
   const shot = synthPng(join(dir, 'shot.png'))
-  writeFileSync(join(dir, 'verify.json'), JSON.stringify({ runs: true, visible: true, shots: [shot] }))
+  writeFileSync(join(dir, 'verify.json'), JSON.stringify({ runs: true, visible: true, servedSha: 'TEST0000SERVED', shots: [shot] }))
   return dir
 }
 
@@ -333,8 +333,10 @@ test('⑰ 判据没有量法 → 2.3 必须挡（以前静默跳过）', () => {
   writeFileSync(join(dir, 'budget.json'), JSON.stringify({ research: 'low', maxRounds: 1, useCritic: false, resupply: false, probe: false }))
   writeFileSync(join(dir, 'research.json'), JSON.stringify({ findings: [], extracted: [] }))
   // 判据用了根本没有量法的指标名
+  // （原来这里写 horizonSagPx 当例子；0.47.0 给它加了量法之后它就不再是"没量法"了，
+  //   改用纯粹编不出来的名字，免得以后每加一个量法这条用例就假红一次。缺带子另有用例 ⑲ 守着）
   writeFileSync(join(dir, 'intent.json'), JSON.stringify({ restate: 'r', confirmed: true, anchors: [{ kind: 'image', ref: 'x', why: 'x' }],
-    criteria: [{ id: 'C1', metric: 'horizonSagPx', target: 1, dir: 'upper' }] }))
+    criteria: [{ id: 'C1', metric: 'notARealMetric', target: 1, dir: 'upper' }] }))
   writeFileSync(join(dir, 'forms', '2.3-verify-r1.json'), JSON.stringify({ stage: '2.3-verify-r1', fields: [
     { id: 'runsEvidence', type: 'text', value: 'ok' }, { id: 'visibleEvidence', type: 'text', value: 'ok' },
     { id: 'caveat', type: 'list', value: ['无'] }, { id: 'notVerified', type: 'list', value: ['无'] }] }))
@@ -342,7 +344,7 @@ test('⑰ 判据没有量法 → 2.3 必须挡（以前静默跳过）', () => {
     writeFileSync(join(dir, 'stages', id + '.json'), JSON.stringify({ stage: id, status: 'done' }))
   }
   const shot = synthPng(join(dir, 'shot.png'))
-  writeFileSync(join(dir, 'verify.json'), JSON.stringify({ runs: true, visible: true, shots: [shot] }))
+  writeFileSync(join(dir, 'verify.json'), JSON.stringify({ runs: true, visible: true, servedSha: 'TEST0000SERVED', shots: [shot] }))
   const r = run('done', '--run', dir, '--stage', '2.3-verify-r1')
   assert.equal(r.status, 1, '量不了的判据必须挡住：' + r.stdout)
   assert.match(r.stdout, /没法量/)
@@ -367,11 +369,11 @@ test('⑱ 人工判据要签字（manual + verify.manualSignoff）', () => {
     writeFileSync(join(dir, 'stages', id + '.json'), JSON.stringify({ stage: id, status: 'done' }))
   }
   const shot = synthPng(join(dir, 'shot.png'))
-  writeFileSync(join(dir, 'verify.json'), JSON.stringify({ runs: true, visible: true, shots: [shot] }))
+  writeFileSync(join(dir, 'verify.json'), JSON.stringify({ runs: true, visible: true, servedSha: 'TEST0000SERVED', shots: [shot] }))
   const r1 = run('done', '--run', dir, '--stage', '2.3-verify-r1')
   assert.equal(r1.status, 1)
   assert.match(r1.stdout, /人工判据还没签字/)
-  writeFileSync(join(dir, 'verify.json'), JSON.stringify({ runs: true, visible: true, shots: [shot], manualSignoff: ['C1'] }))
+  writeFileSync(join(dir, 'verify.json'), JSON.stringify({ runs: true, visible: true, servedSha: 'TEST0000SERVED', shots: [shot], manualSignoff: ['C1'] }))
   const r2 = run('done', '--run', dir, '--stage', '2.3-verify-r1')
   assert.equal(r2.status, 0, r2.stdout + r2.stderr)
 })

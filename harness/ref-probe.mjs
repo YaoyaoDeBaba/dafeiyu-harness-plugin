@@ -204,3 +204,36 @@ if (isMain) {
     console.log('\n已写 ' + outPath + '（可直接并进 research.json 的 extracted[]）')
   }
 }
+
+/**
+ * 背景色占比（2026-11-20 真机）：参考图常常是「真画面 + 一圈/一块纯色垫片」的截图。
+ *
+ * 事故：5 张参考里 3 张有 36% 是 #01040A 的垫片，于是 mean/p95/glowFrac 全被稀释
+ * （同一帧裁边前后 mean 0.2879 → 0.4439），topCoverage 恰好等于"真画面宽度/整幅宽度"，
+ * rowProfile 变成台阶 —— 判据从一开头就是照着垫片算的。
+ *
+ * 口径：取四角颜色中占比最大的那个（±3/255）在整幅里的像素占比。
+ * 真画面极少有大面积与角落完全同色；垫片则几乎 100% 命中。
+ * 返回 { share, color }；读不出来返回 { share: 0 }。
+ */
+export function backgroundShare(img) {
+  if (!img || !img.width || !img.height || !img.data) return { share: 0 }
+  const { width: W, height: H, channels: C, data: D } = img
+  const corner = (x, y) => {
+    const i = (y * W + x) * C
+    return [D[i], D[i + 1], D[i + 2]]
+  }
+  const cands = [corner(0, 0), corner(W - 1, 0), corner(0, H - 1), corner(W - 1, H - 1)]
+  const near = (a, b) => Math.abs(a[0] - b[0]) <= 3 && Math.abs(a[1] - b[1]) <= 3 && Math.abs(a[2] - b[2]) <= 3
+  let best = { share: 0, color: cands[0] }
+  for (const c of cands) {
+    let n = 0
+    for (let i = 0; i < W * H; i += 1) {
+      const p = i * C
+      if (near([D[p], D[p + 1], D[p + 2]], c)) n += 1
+    }
+    const share = n / (W * H)
+    if (share > best.share) best = { share, color: c }
+  }
+  return best
+}

@@ -490,3 +490,12 @@ test('㊷ 宿主 boot 里的会话 id 优先被采用', () => {
     assert.equal(client.__ui.sessionKey(), 'sess-abc-123')
   } finally { g.__DSH_BOOT__ = saved }
 })
+
+test('下单框：参考槽在左、右侧整片可输入（对齐即梦的多模态输入区）', async () => {
+  // 2026-11-25 用户：下单界面只有底部一行输入，看不见内容。
+  const fs2 = (await import('node:fs'))
+  const c = fs2.readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
+  assert.ok(c.includes('sl-compose'), '要有 sl-compose 左右布局容器')
+  assert.ok(/rows="6"/.test(c), '需求输入区要 6 行（不是 rows=1）')
+  assert.ok(c.includes('min-height:132px'), '输入区要有足够高度')
+})

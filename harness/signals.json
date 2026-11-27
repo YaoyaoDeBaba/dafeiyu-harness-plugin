@@ -1,0 +1,329 @@
+{
+  "dictVersion": "1.0.0",
+  "note": "码即指令：程序节点只做数量/格式/信号值校验与搬运，业务含义全在这张表里。改流程=改表+改码序，不改程序逻辑。",
+  "segments": {
+    "0": "系统与流转",
+    "1": "需求澄清与调研",
+    "3": "执行/验收/评审/决策/收尾",
+    "4": "打回与链路异常",
+    "5": "程序自身故障"
+  },
+  "codes": {
+    "101": {
+      "name": "RESTATE",
+      "audience": "agent",
+      "instr": "只读用户原话，用你自己的话复述一遍（含点名的毛病），标出你没把握的地方。",
+      "next": "103",
+      "title": "复述需求",
+      "reserved": true,
+      "reservedWhy": "语义已定义、尚未接线（等有节点用到时去掉 reserved）"
+    },
+    "102": {
+      "name": "ANCHOR",
+      "audience": "agent",
+      "instr": "找出\"像它\"的东西（图 / URL / 产品），说明为什么像、哪里不像。",
+      "next": "103",
+      "title": "找参照物",
+      "reserved": true,
+      "reservedWhy": "语义已定义、尚未接线（等有节点用到时去掉 reserved）"
+    },
+    "103": {
+      "name": "TRANSLATE",
+      "audience": "agent",
+      "instr": "调用需求转译器：分析拆解这条需求，以结构化形式输出（要做什么 / 不做什么 / 怎么算做完）。",
+      "next": "110",
+      "title": "初轮转译"
+    },
+    "110": {
+      "name": "RESEARCH_DOC",
+      "audience": "agent",
+      "instr": "把上一段（现实知识）的说法翻译成这个领域的术语与公式：给量级、给公式、给文献口径。",
+      "appendix": "research-doc",
+      "next": "113",
+      "title": "专业知识调查"
+    },
+    "111": {
+      "name": "RESEARCH_ENV",
+      "audience": "agent",
+      "instr": "看需求内容，然后做开发环境调查，调查内容见附录，逐项完成交付。",
+      "appendix": "research-env",
+      "next": "120",
+      "title": "环境与工具调查"
+    },
+    "112": {
+      "name": "RESEARCH_REF",
+      "audience": "agent",
+      "instr": "找参考图 / 参考产品 / 现实知识，给出\"像不像\"的判断依据。",
+      "appendix": "research-ref",
+      "next": "110",
+      "title": "参考图 / 现实知识调查"
+    },
+    "113": {
+      "name": "RESEARCH_FRONTIER",
+      "audience": "agent",
+      "instr": "只查一件事：有没有现成算法/库/论文能把前两段的要求直接做出来（给实现路线、关键参数、代价）。",
+      "next": "111",
+      "title": "前沿技术调查"
+    },
+    "120": {
+      "name": "ABSORB",
+      "audience": "agent",
+      "instr": "这几份调查里，哪几条真的改变了做法？哪些被否、为什么？矛盾处你怎么取舍？",
+      "next": "121",
+      "title": "吸收调研"
+    },
+    "121": {
+      "name": "TRANSLATE2",
+      "audience": "agent",
+      "instr": "把判据写成可测的：每条给阈值、给量法、给对应旋钮。",
+      "next": "130",
+      "title": "第二轮转译"
+    },
+    "130": {
+      "name": "CONFIRM",
+      "audience": "agent",
+      "instr": "把定不下来的做成选择题去问用户，每条都要给推荐答案。",
+      "next": "131",
+      "title": "向用户确认"
+    },
+    "131": {
+      "name": "CRITERIA",
+      "audience": "agent",
+      "instr": "定稿判据：能自动量的一条都不许缺量法；量不了的写明谁签字。",
+      "next": "300",
+      "title": "定稿判据"
+    },
+    "140": {
+      "name": "GAP",
+      "audience": "agent",
+      "instr": "按本轮缺口定向补调研，只查缺的那块，别扩写。",
+      "appendix": "research-gap",
+      "next": "141",
+      "title": "补充调研"
+    },
+    "141": {
+      "name": "REBRIEF",
+      "audience": "agent",
+      "instr": "把补调研吸收成下一轮需求：目标 / 判据增删改 / 候选工单。",
+      "next": "300",
+      "title": "下一轮需求"
+    },
+    "300": {
+      "name": "PLAN",
+      "audience": "agent",
+      "instr": "列工单 + 配执行员：谁改哪些文件、动哪几个旋钮、引用哪几条判据。",
+      "next": "310",
+      "title": "列工单 + 配执行员"
+    },
+    "301": {
+      "name": "SPLIT",
+      "audience": "agent",
+      "instr": "把大工单拆成窄票：每张只带自己的文件 / 参考切片 / 验收。",
+      "next": "310",
+      "title": "拆窄票"
+    },
+    "310": {
+      "name": "EXEC",
+      "audience": "agent",
+      "instr": "按工单执行：改代码 → 抓帧 → 至少 3 个变体 + 1 张单变量 A/B 帧 → 如实交（差了就写差多少）。",
+      "next": "320",
+      "title": "按工单执行"
+    },
+    "320": {
+      "name": "VERIFY",
+      "audience": "agent",
+      "instr": "验收：跑得起来吗？看得见东西吗？逐条判据过没过？",
+      "next": "330",
+      "title": "验收：能跑 / 能看"
+    },
+    "321": {
+      "name": "MERGE",
+      "audience": "agent",
+      "instr": "只拿产物与验收表合并选优，不许再改代码。",
+      "next": "320",
+      "title": "合并选优"
+    },
+    "330": {
+      "name": "CRITIQUE",
+      "audience": "agent",
+      "instr": "逐条对判据评审：像不像、哪里假、下一轮该动什么。",
+      "next": "350",
+      "title": "观察员评审"
+    },
+    "340": {
+      "name": "USER_REVIEW",
+      "audience": "human",
+      "instr": "等用户给意见（看哪张图、说什么都行）。",
+      "next": "350",
+      "title": "用户评审"
+    },
+    "350": {
+      "name": "DECIDE",
+      "audience": "agent",
+      "instr": "判断：再来一轮，还是收？下一轮打什么？",
+      "next": "360",
+      "title": "判断是否下一轮"
+    },
+    "360": {
+      "name": "SUMMARIZE",
+      "audience": "agent",
+      "instr": "写给人看的总结：做到什么程度、哪里还差、怎么复查。",
+      "next": "361",
+      "title": "写总结"
+    },
+    "361": {
+      "name": "DELIVER",
+      "audience": "agent",
+      "instr": "交付：产物清单 + 建议 + 已知缺陷。",
+      "next": null,
+      "terminal": true,
+      "title": "交付"
+    },
+    "404": {
+      "name": "SOURCE_FAILED",
+      "audience": "both",
+      "instr": "上游（或其调查员）上次没做出结果 → 重做，别换方向。",
+      "next": null,
+      "title": "上游没结果",
+      "reserved": true,
+      "reservedWhy": "语义已定义、尚未接线（等有节点用到时去掉 reserved）"
+    },
+    "405": {
+      "name": "TAINTED",
+      "audience": "both",
+      "instr": "输入被更上游污染了 → 停下别做，报给人。",
+      "next": null,
+      "title": "链路污染",
+      "reserved": true,
+      "reservedWhy": "语义已定义、尚未接线（等有节点用到时去掉 reserved）"
+    },
+    "420": {
+      "name": "SHORT",
+      "audience": "both",
+      "instr": "数量不够 → 按附录清单补齐后重交。",
+      "next": null,
+      "title": "数量不足"
+    },
+    "421": {
+      "name": "FORMAT",
+      "audience": "both",
+      "instr": "结构解析不了 → 按约定格式改了重交。",
+      "next": null,
+      "title": "格式不对",
+      "reserved": true,
+      "reservedWhy": "语义已定义、尚未接线（等有节点用到时去掉 reserved）"
+    },
+    "422": {
+      "name": "VALUE",
+      "audience": "both",
+      "instr": "某个值不在允许集合/范围内 → 改正后重交。",
+      "next": null,
+      "title": "值不合法",
+      "reserved": true,
+      "reservedWhy": "语义已定义、尚未接线（等有节点用到时去掉 reserved）"
+    },
+    "423": {
+      "name": "DANGLING",
+      "audience": "both",
+      "instr": "你引用的条目不存在（悬空引用）→ 改成真实条目或删掉。",
+      "next": null,
+      "title": "引用悬空",
+      "reserved": true,
+      "reservedWhy": "语义已定义、尚未接线（等有节点用到时去掉 reserved）"
+    },
+    "424": {
+      "name": "STALE",
+      "audience": "both",
+      "instr": "你用的是旧输入（上游已更新）→ 重取后重做。",
+      "next": null,
+      "title": "输入过期",
+      "reserved": true,
+      "reservedWhy": "语义已定义、尚未接线（等有节点用到时去掉 reserved）"
+    },
+    "425": {
+      "name": "UPSTREAM_PENDING",
+      "audience": "both",
+      "instr": "缺的是上游产物（不是内容不合格）→ 先等宽限期：上游很可能还没落盘，别急着打回，别改上游的 done；宽限期过仍缺才回退上游。",
+      "next": null,
+      "retryable": true,
+      "title": "缺上游产物（可重试）"
+    },
+    "500": {
+      "name": "INTERNAL",
+      "audience": "program",
+      "instr": "程序节点自己出岔子（不是上游的锅）→ 停链报警，不许改上游产物。",
+      "next": null,
+      "title": "程序自身故障"
+    },
+    "001": {
+      "name": "OK",
+      "audience": "agent",
+      "instr": "读需求 + 了解你的职责 → 开干。",
+      "next": null,
+      "terminal": true,
+      "note": "通用开工码：具体做什么由票面/节点表决定，所以链在此不自动续接",
+      "title": "通用开工"
+    },
+    "002": {
+      "name": "EMPTY",
+      "audience": "both",
+      "instr": "本轮合法为空：没有需要你做的东西。明确写\"无\"，不许编造。",
+      "next": null,
+      "terminal": true,
+      "title": "合法为空"
+    },
+    "003": {
+      "name": "RETRY",
+      "audience": "agent",
+      "instr": "上次没做出结果 → 同一件事重做一遍，别换方向。",
+      "next": null,
+      "terminal": true,
+      "note": "重做同一个节点，next 由被打回的那张票决定",
+      "title": "重做同一个节点",
+      "reserved": true,
+      "reservedWhy": "语义已定义、尚未接线（等有节点用到时去掉 reserved）"
+    },
+    "004": {
+      "name": "BLOCKED",
+      "audience": "both",
+      "instr": "流程已停：不要再动手，等人来处理。",
+      "next": null,
+      "terminal": true,
+      "title": "已停",
+      "reserved": true,
+      "reservedWhy": "语义已定义、尚未接线（等有节点用到时去掉 reserved）"
+    },
+    "010": {
+      "name": "MEASURE",
+      "audience": "program",
+      "instr": "量参考 / 建骨架：把参考素材量成分布写进 research.json.extracted，并让目标页能出帧。",
+      "next": "103",
+      "title": "量参考 / 建骨架"
+    },
+    "011": {
+      "name": "GATE",
+      "audience": "program",
+      "instr": "调研闸：按调研档位核调研产物的完整性（来源数、种类、是否真的改变做法）。",
+      "next": "120",
+      "title": "调研闸"
+    },
+    "012": {
+      "name": "DELIVER_CHECK",
+      "audience": "program",
+      "instr": "交付校验：产物清单、建议、已知缺陷是否齐全。",
+      "next": null,
+      "terminal": true,
+      "title": "交付校验",
+      "reserved": true,
+      "reservedWhy": "语义已定义、尚未接线（等有节点用到时去掉 reserved）"
+    },
+    "013": {
+      "name": "GATE_SHAPE",
+      "audience": "program",
+      "terminal": true,
+      "next": null,
+      "instr": "交付形状闸：只核上游交付的数量与格式（能不能找到、能不能解析），不判内容对不对。",
+      "title": "交付形状闸"
+    }
+  }
+}

@@ -46,6 +46,10 @@ function writeIntent(dir, criteria) {
   writeFileSync(join(dir, 'intent.json'), JSON.stringify({
     restate: '把云的观感做到参考那样',
     criteria,
+    // 0.53 起定稿要求 mapping[]（判据 ↔ 公式 ↔ 画面上哪一幕）；本组用例验的是判据校验闸，映射给占位值
+    mapping: (Array.isArray(criteria) ? criteria : []).map((c) => ({
+      criterion: c && c.id, formula: '占位：由 research.extracted 的实测区间推出', onScreen: '占位：画面上的对应一幕',
+    })),
     anchors: [{ kind: 'text', ref: '参考帧', why: '判据锚点' }],
     confirmed: true,
   }))

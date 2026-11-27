@@ -4,6 +4,266 @@
 > 这个文件是 0.3.4 起才有的；0.3.0~0.3.3 的条目是事后补的，按 git 提交信息还原。
 
 
+## 0.53.1 · tool 定义瘦身（2026-11-27，大总管 6050ad70 提）
+
+> 症状：`selfloop_probe` 的返回值类型在 ToolOutputMap 里被展开成 5,053 字符（`selfloop_list_adapters` 另 1,079），
+> 每次请求都发一遍。要的是压体积，不许动运行时。
+
+### 做法（只动类型声明与文案）
+- 两个 `output.schema` 删掉**全部 description**：PROBE_OUT 10,031→2,063 字符、LIST_OUT 2,312→672。
+- 嵌套 object 塌成 `{ type: 'object' }`（顶层键/类型/`required`/`additionalProperties:false` 一字不动）：
+  PROBE_OUT 再降到 1,275、LIST_OUT 389。**校验只会变宽，不会变严**。
+- 字段说明搬进 `skills/selfloop/references/probe-output.md`，SKILL.md 加指针。
+- 两个工具 description 压成一行；`PROBE_PARAMS` 两个参数的说明压短。
+
+### 为什么不收敛成「一行摘要」
+宿主用 `output.schema` 校验返回值（本文件原注释即写明）。改成 `{ ok, count, adapters[] }` 会让
+真实的 28 键返回值校验失败 = 改运行时行为，超出「不动运行时」的边界。
+
+### 判据
+- `npm test`：这份装机副本上**跑不了**（`files` 白名单不含 `test/`，盘上无 test 目录）——见 README「案例与来源」。
+- 替代：`node --check lib/index.js` 过；`doctor` 7 项 0 失败；直接调 `selfloopProbeTool.execute({})`：
+  返回 28 键、`requiredMissing=[]`、`extra=[]`、`render` 正常 —— 与改前逐键一致。
+- 生效条件：`lib/*.js` 要宿主重载插件（重启 DSH）才作用于已开会话。
+
+## 0.53.0 · 省钱三件：单调查员 / 单执行员 / 花在哪儿能看见（2026-11-27）
+
+> 背景：用户本月烧了 4.8 万元 token（公司警告），看图能力已关。定了成本口径：
+> **「提高缓存命中率」= 同一段上下文被反复复用**，而不是人多力量大。
+> 结论落成三条：一个调查员连做四段、一个执行员跨轮复用、每一节花了多少要能看见。
+
+### ① 单调查员 + 单执行员（tickets）
+- 四段调查的票面第一行加复用提示：**同一个调查员连做 现实→专业→前沿→环境**；
+  换人的两个理由写死（上下文太长 / 上一段没干成）。
+- 执行员票面同样加：这一轮的票只是上一轮的下一张，别为每一轮开新执行者。
+- `2.1-plan` 的 executor 增加 `reuse` 字段：写上一轮那个执行员的名字（换人才留空并写 why）。
+- 名册（`<run>/active-agents.json`）存在时，票面直接列出当前子代理名，让执行员接着用旧的。
+
+### ② 花在哪儿能看见（新工具 harness/tokens.mjs）
+- 读 `%USERPROFILE%\.dsh\storages\session_projcache\sessions\*.json` 的 `usage`
+  （**不打开会话正文**，每个文件几 KB），口径：`inputTokens`=未命中、`cacheReadTokens`=命中、
+  提示词 = 两者之和、命中率 = cacheRead/(input+cacheRead)。
+- 按「快照求差」把用量归因到节点：`--run <run> --label <节点>` 记一笔到 `<run>/tokens.jsonl`，
+  `--sum` 出逐节点表，`--peek` 看窗口内全局。
+- 第一次调用只建基线（`.tokens-state.json`），不把窗口内历史算到第一张票上。
+- 每张票的「交活」那一段自带这条命令（`doneLine`），交活即记账。
+
+### ③ 票面瘦身
+- 上游 blocks 进票面最多 8 条（`budget.maxTicketBlocks` 可调），其余写进 `ticket.blocksNote`：
+  「共 26 条，只带前 8 条；其余按需读 flow/<id>/out.json / research.json」。
+- 理由：缓存只命中**完全相同的前缀**，每次都在变的正文塞得越多，每张票就得重付一遍。
+
+### 实测（本机，2026-11-27 14:2x）
+- `--peek`：近 12h 34 个会话，提示词 12,787,936（未命中 3,210,592 + 命中 9,577,344），**命中率 74.9%**；
+  全部历史 842 个会话 177,027,386，命中率 69.7%。
+- 空 run 冒烟：blocks 26→8 + blocksNote 正确；第一次记账建基线、第二次 delta 为 0（无活动），`--sum` 表格正常。
+
+### 回灌上游
+- 装机副本 `node_modules/dsh-selfloop` 仍是唯一真身；本版在工作副本 `_work/selfloop-src` 改完再同步。
+
+## 0.52.0 · 串行四段调查 + 会话闸（2026-11-27）
+
+> 用户 2026-11-27 定的改版：把「三个并行调查员」改成「串行四段」，目标是**把用户的口头描述高质量翻译成可落地方案**；
+> 另外把这两天踩到的工具稳定性问题一起收掉。来源：海岛工程 8 单实战（礁石单在 1.1-preflight 空转 retries=2、pump 全量投递失败）。
+
+### ① 串行四段调查（pipeline + tickets + signals）
+- 节点表：`1.3-research-env / 1.4-research-doc / 1.5-research-ref` 三个并列 worker →
+  `1.3a-reality → 1.3b-domain → 1.3c-frontier → 1.3d-env` 四段串行，**每段后面跟一个程序闸**。
+- 段产物：每段写 `research.json.stages.<key> = { summary, keyPoints[≥3], sources[≥1], corrects[] }`；
+  闸（`check: researchStage`）核它够不够，不够就停在原地 —— 下一段不许开工。
+- `corrects[]` 是硬字段：后一段有义务纠前一段（礁石单正是靠这个纠出「slope>0.55 触发率 0%」「湿痕记忆是空操作」）。
+- 顺序固定，`budget.research` 只决定"哪几段跑"（low=现实+环境 / mid=+专业 / max=+前沿），**不再改变顺序**。
+- signals.json：新增码 `113 RESEARCH_FRONTIER`；112→110→113→111 串成一条链（39→40 码，预留码仍 11 个）。
+
+### ② 「可落地方案」的硬证据：intent.mapping[]
+- `1.10-translate3` 的 checks.intent 新增：必须交 `mapping[] = [{ criterion, formula, onScreen }]`，
+  每条判据都要说明「这个数怎么算出来的 + 它是画面上的哪一幕」；对不上 criteria 的 id 也不放行。
+
+### ③ 稳定性（会话闸 / 自愈 / 留痕）
+- **投递失败不再静默**：`lib/pump.js` 的零处投递（人节点提醒 / 停顿续推 / 推票）失败都落 `<run>/pump.error`
+  （reason/message/session），不再只躺在 `pump.json` 里——礁石单那条 `session "manual-lead" not found` 就是这么被看见的。
+- 不拦形状：仓内契约允许任意会话键（`test/orders-session.test.mjs` 用的就是 `sess-A`），
+  所以 `/start` 不按 `session-<uuid>` 硬挡；真正的失败在"投递"那一刻暴露。
+- **1.1-preflight 自愈**：research.json 缺失、又确实有 refs 图 → 当场跑一次 `preflight.mjs` 生成骨架再判闸
+  （以前只记 425 重试两次，消息里连命令都没有）。沙箱里 spawn 管道 EPERM 时退化成 `stdio:'ignore'` 重跑一次。
+
+### ④ 帧证据进闸（verified，0.52）
+- 有 `verify.shots` 就必须给 `servedSha`（这帧是哪一版代码出的）；缺了直接拦。
+- 帧旁证 `<shot>.json` 里的 `sha256` 必须等于文件真实 sha256（换过帧没更新旁证 = 旧帧）。
+- 第 2 轮及以后：`servedSha` 与上一轮相同 → 判为旧态帧（`verify.shaUnchangedReason` 可豁免）；
+  给了 `frameEvidence.prevFrames` 时，同机位帧逐像素差异必须 >1%。
+- 新工具 `harness/framesha.mjs`：`--url <源码URL>` 打印 served sha16；`--shot <png>` 在帧旁写旁证 json。
+
+### ⑤ 量具自检前置
+- `1.1-preflight` 自愈生成 research.json 之后，顺手跑 `doctor.mjs --refs <refs> --json`，
+  结果落 `<run>/magnet-check.json`（量具撒过三次谎，这次让它在开工前说话）。
+
+### ⑥ 判据锁（criteria.lock.json）
+- `1.10-translate3` 定稿那一刻记下 `intent.criteria` 的哈希（只记第一次）；
+- `2.3-verify` 再算一次，对不上就要求 `verify.criteriaChangeReason` 写明理由 —— 执行期换尺子不再静默。
+
+### 判据（本轮自测）
+- `node --check` 过 4 个改动文件；`signals.json` 可解析；`doctor.mjs` 七项：字典 40 码 / 表单 45 例 / 量法闸 / 无绝对路径 / 指纹敏感全 OK（唯一 FAIL 是本机沙箱 spawn EPERM，与改动无关）。
+- 真跑（空 run 复制件）：step 触发自愈 → 生成 research.json → `1.1-preflight 通过（blocks 26）`；`status` 显示的节点表已是 1.3a→gate→1.3b→gate→1.3c→gate→1.3d→gate。
+- 单测：段门 ①无段产物报缺 ②合格放行 ③keyPoints=2/sources 空/corrects 非数组三条都报；session 闸 `manual-lead`=false、真 id=true；mapping ⑤缺 mapping 报 ⑥合格放行 ⑦id 对不上+缺 onScreen 报。
+
+### 回灌上游
+- 装机副本 `node_modules/dsh-selfloop` = 唯一真身（无源码仓、无 test/）。本版先在 `_work/selfloop-src` 建 git 基线（111531d）再改，改完同步回装机副本。
+
+## 0.51.1（未发布）· 评审贴图 + 下单框输入区
+
+### 评审意见支持贴图（用户 2026-11-25 需求）
+- 新路由 `POST /form-attach`：收 dataURL → 落盘 `<run>/refs/user-review-<节点>/attach-<时间>-<名>.<ext>`（≤8MB，仅图片），返回相对路径。
+- 面板表单卡加「＋贴图」按钮 + **Ctrl+V 直接粘贴截图**；上传后自动往 `comments` 追加 `![]( refs/...)`，提交即随表单进订单。
+- 下一轮执行员/观察员可直接 `read_image` 这些图。
+
+### 下单框输入区（用户：只能看见一行）
+- 参考槽移到左侧、需求输入区占右侧整片（`.sl-compose` 左右布局，对齐即梦的多模态输入区）。
+- 需求 textarea：`rows=6`、`min-height:132px`、垂直可拖，标题输入在其上方。
+
+### 顺带（0.51.0 已含）
+- 表单 `optional` 字段不再阻塞（`2.4b` 的 nextRound/notes 可留空）。
+- 面板表单卡顶部渲染「怎么看 / 看什么 / 判据与未过原因」，改成**白底蓝字**（原来深底深字看不清）。
+## 0.51.0（未发布）· 表单可见性与验收信息（用户三条待办）
+
+> 来源：用户 2026-11-24 指定的三条——「agent 的表单不要给用户看」「填完要能自己驱动流程」「征询交付/下一轮必须附验收方法」。
+
+### ① agent 表单不再弹给用户
+- `routes` 的 `state.form` 只对 `kind === 'human'` 返回；worker/manager 的表（调查员、验收、吸收）只给子代理自己用。
+- 回归用例：`form-submit` ⑥。
+
+### ② 表单提交能自己驱动流程（两处真阻塞已修）
+- **可选字段不再卡住整张表**：`checkForm` 支持 `optional: true`；`2.4b` 的 `nextRound` / `notes` 设为可选（用户选了处置、备注留空时，以前整张表被判「没填完」→ 流程停住）。
+- `blankForm` 把 `optional/required` 带到表上，`doctor` 的「空表必须报出每个**必填**字段」不变量与 `doctor.test` ④ 同步对齐。
+- 实测：两次真实提交（2.4b r1 / r2）都在一个泵周期内自动 `done`。
+
+### ③ 征询「交付/下一轮」必须带验收方法
+- 服务端 `state.form.accept = { preview, shots, pass, fail, caveat }`（从 `verify.json` / `deliver.json` 派生，`acceptBriefOf`）。
+- 面板表单卡顶部渲染三段：**怎么看**（可点链接）/ **看什么**（关键帧）/ **判据与未过原因**，然后才是字段。
+- 票泵的等待消息此前已有「【怎么验收】/【怎么填】/【吐槽窗口】」三段，现在面板与消息两条路都齐了。
+
+### 顺带
+- 用户填表后流程停住的另一处原因（`1.9` 提前 `done`）在 0.50.0 已修；本版补上表单侧的可选字段问题。
+## 0.50.0（未发布）· 流程推进 / 通用检测 / 易用与成本：十二项
+
+> 回灌上游原件：否。来源是「星球动态单」三轮闭环的复盘（`docs/issues-20261123.md`），
+> 只修**通用机制**，不写单案例补丁。
+
+### 一、流程推进
+- **P1 用户输入节点自动续推**：新增声明式 `USER_INPUT` 注册表（`{answers, mergeInto, label}`）。
+  `1.9-confirm` 这类"问用户问题"的节点，答案文件完整时由 `step` 自己合并 + 自动 done + 继续推进；
+  答案不全则 exit 11 并**点名还差哪几题**；agent 手动 done 的老路径保留且幂等（按 question.id 去重）。
+  —— 以前这条要人工`done`，实测卡过 11 小时。
+- **P2 程序节点不再抢跑**：`handleProgramFail` 分流——problems 全是「缺 <file>」时判 `status:'retry'`（新信号码 **425 上游未就绪**）、
+  写 `retries/since`，**不回退上游**；宽限期 `budget.retryGraceMs` / `SELFLOOP_RETRY_GRACE_MS`（默认 120s），
+  过宽限才回退。内容不合格仍立刻回退。
+- **淘汰 2.x 段的一个既有 bug**：`stalePhase3Signals` 用 `startsWith('2.1-plan-r')` 会把 `2.1-plan-r1-gate` 算进来 →
+  闸信号晚于 3.1 时把 3.1 误判成过期。改为轮次正则。
+
+### 二、票泵与宿主
+- **P3 去重改事件驱动**：键 = `(node, code, 结论摘要, 表单内容 hash)`；每个事件最多 `SELFLOOP_EVENT_NUDGES`（默认 2）次，
+  消息带「第 k/N 次」，用完安静；事件变化即重置。`SELFLOOP_NUDGE_GAP_MS`（默认 30 分钟）只防"刚叫过又叫"，不再当去重键。
+- **U4 全局静音**：`<run>/pump.pause` 存在 → 该单零 step 零提醒（日志记一次），删掉自动恢复；`SELFLOOP_PAUSE=1` 全局同理。
+- **P4 可观测性**：每次 step 前后写 `<run>/agents.log`（`step-start` / `step-end:<code>`）；
+  agent 节点超 `SELFLOOP_AGENT_TIMEOUT_MS`（默认 20 分钟）无 done → 记 `stalled` 并提醒一次。
+- **U1 等待消息自足**：`exit 11` 的消息里附**从表单现生成、可直接 JSON.parse** 的片段，不看界面也能填。
+
+### 三、通用检测（doctor）
+- **D1 阈值必须对参考校准**：`band.source` 提到"参考"却找不到同指标同口径实测 → WARN。
+- **D2 量值必须带口径**：`verify.measured` 每个键要 `{value,caliber}` 或 `verify.measuredCaliber[key]`，缺则 WARN。
+- **D3 量具自检**：`doctor --refs <目录>` 对每张参考帧跑一遍全部量法，报 NaN/Infinity/负值/越界/离群/null。
+  （本轮真踩过：mask 长宽比 1.88 是量具把天空算进连通块，25 小时没人发现。）
+- **D4 判据字段语义**：`frames`（升序非负、长度匹配、有 shots 才判越界）、`aggregate`（只认 `median`）、
+  `band`（min<max 且有限）、`manual`+`noMetric` 不许同真 → FAIL。
+
+### 四、成本与易用
+- **U2 抓帧缓存**：`harness/framecache.mjs` 的 `cachedCapture({url,params,codeHash,captureCmd})`，
+  key=`sha256(url+params+codeHash)`，命中直接复用（SwiftShader 单帧 ~4.9s，一轮省 60~90s）。
+- **U3 上下文降本**：`harness/brief.mjs` 生成 `research.brief.json`（findings 只留 id/kind/标题/usedFor/url，默认 top12；
+  extracted 只留 what/value/min/max）；票面首行指向 brief，`done('2.7-absorb-r*')` 自动生成。
+
+## 0.49.0（未发布）· 人节点表单化 + 票泵不中断 + 通用自检
+
+> 回灌上游原件：否。本版是「2026-11-20 真机跑单一整轮」暴露出的三类问题，按**通用机制**修，不写单案例补丁。
+
+### 一、人节点 / 调查员：表单即产物（原来人类决策根本没有入口）
+- **表单机制从「只给 manager」放宽到「有定义就发、就校验」**：`step` / `done` 不再看 `kind`。
+  以前 human（2.4b 用户评审）与 worker（1.3/1.4/1.5 调查员）拿不到表，票面却写着"填不完不放行" —— 自欺。
+- **补上 1.3-research-env / 1.4-research-doc / 1.5-research-ref / 2.4b-userreview 四张表定义**。
+- **人节点填完表 → 程序自己把表转成产物（`formToArtifact`）并继续推进**：
+  不再依赖 agent 读用户口述、手写 `user-review.json`；没人喊 agent 也不会停在"等人"。
+  映射是通用的：`by`/`shot`/每个字段摊平成 `comments`，原值留在 `answers`。
+- 产物文件名由 `HUMAN_ARTIFACT` 登记（默认 `user-review.json`），以后加人节点不用改 `step`。
+
+### 二、票泵：中断能续、变化能看见（原来只看一张手写清单）
+- **指纹改成通用口径**：run 根下除噪声目录（tickets/flow/shots/快照副本）与引擎簿记（pump.json、active.json）外的所有文件都进指纹。
+  于是**用户填的表、用户答案、user-review.json 一变就能触发续推**（旧版对这些完全不敏感）。
+- **停顿续推**：某 agent 节点超过 `SELFLOOP_STALL_MS`（默认 15 分钟）没进展 → 主动再喊一次「已 X 分钟没有进展，可能是被打断」；
+  原来被打断就只能等人工发现。
+- 失败信号仍不参与指纹（避免自激把打回次数顶到 blocked）。
+
+### 二·补 用户填表入口（界面）
+- 新增只读字段 `state.form`（当前节点有 `forms/<id>.json` 就带出来）与写接口 `POST /form-submit`（写接口仍要 `x-selfloop:1`）。
+- 客户端加**通用表单浮卡**：文本 / 列表（一行一条）/ 枚举三类字段，提交后只写文件——票泵看到变化就会让管线自己续推。
+  人节点因此有了真正的"出表 → 用户填 → 自动继续"，不再依赖 agent 在中间手抄 JSON。
+
+### 三、通用自检：`harness/doctor.mjs`（`npm run doctor`）
+- 检查的是**引擎不变量**而不是某个订单的用例：信号码闭环、表单可发可校验、空 run 逐节点可诊断、判据必须可量或显式 noMetric、
+  规则有回归、无绝对盘符路径、票泵指纹对"输入类文件"敏感。
+- 目标：任何"机制层"的破洞（像这一轮的表单缺定义、指纹漏输入）都能在跑单之前被它点名。
+
+### 四、顺带修掉的闸
+- **crash-check 把「高饱和的平滑渐变」当成纯色填充**：加了"连通域整体跨度"判据（天空跨度大 → 不算填充；真填充跨度≈0），
+  否则任何有蓝天大平面的帧都会被判"崩坏"（实测 20.4% 误报 → 0.007%）。
+- **边缘余量对单边判据算错**：`upper` 判据贴下限（最优）曾被判"余量 4% 边缘"，改成按方向算。
+- **重发票覆盖已填表单**：`writeBlankForm` 保留已有 value，只补缺失字段。
+- **preflight 告警参考帧纯色垫片**：真画面占比 < 70% 时点名文件与占比，并说明"这些带子被稀释，先裁边再量"
+  （实测 3/5 张有 36% 垫片，mean 0.2879→裁边后 0.4439）。
+
+## 0.48.0（未发布）· 程序节点五段式 + 信号字典 + 严禁 A→A
+
+> 回灌上游原件：否。本版包含两批改动（原 0.47.0 未发布的那批已并入）：
+> ① 2.3 验收闸补三处漏；② 用户 2026-11-19 定的程序节点结构（五段式 / 信号字典 / P-A 交替 / 票面隔离）。
+
+### 一、验收闸三处漏（原 0.47.0）
+- **有量法但没参考带 → 硬拒**：以前标量判据循环 `if (!fn || !band) continue` 会静默跳过，判据照样"通过"。
+- **判据方向判反**：`lower`（下限型/越大越好）应是 `val >= lo`、`upper`（上限型/越小越好）应是 `val <= hi`，原来两个分支互换，
+  于是"垂度 ≤ 1px"这类上限型判据只要 ≥ 下限就永远绿。
+- **边缘通过**：余量 `min(val-lo, hi-val)/((hi-lo)/2) < 5%` 点名，不算合格（B 臂曾以 0.001 余量过关）。
+- **上屏自检**：`verify.shots` 那帧前景占比 < 0.10 → 拦（`verify.lookAlive:true` 可显式放行）；配套 `harness/lookalive.mjs`，quick 每帧报 maskFrac。
+- `MEASURE_V` 补 `horizonSagPx`（`composition.horizonSag` 转正）、`speckleRatio`、`foam*`；量测抛错不再静默；合并后误差上升 >10% 拦。
+
+### 二、程序节点结构（本版主体）
+- **信号字典** `harness/signals.json` + `harness/signals.mjs`：码即指令。0xx 流转 / 1xx 需求调研 / 3xx 执行验收 / 4xx 打回异常 / 5xx 程序故障；
+  条目含 `instr`（给 agent 的原话）、`title`、`next`、`terminal`。CLI 未知码 exit 3；`SELFLOOP_DICT` 可换表。
+- **五段式执行器** `harness/program.mjs`：Accept（只装载）→ Check（数量/格式/信号值）→ Reject → Transform（纯函数、确定性）→ Submit；
+  产物落 `flow/<节点>/{accept,check,reject,out}.json`，下游只认 `out.json`。1.1 / 1.6 / 3.2 已迁移，结论与旧 checks 一致。
+- **信号带码**：节点表每节点声明 code；`writeSignal` 落码；推进前核上游码，坏码停下且不推进。
+- **严禁 A→A**：相邻 agent 之间自动插「交付形状闸」（`<id>-gate`，code 013，`virtual` 对外不可见）；
+  `allNodes()` 断言 agent 直连即报错；`SELFLOOP_TABLE_MUTANT=aa` 注入漏闸验证断言非死代码。
+- **打回真能退上游**：撤上游 done 信号 + 写 `rework/<上游id>.json` + 本节点 failed；连续 `SELFLOOP_MAX_RETRY`（默认 2）轮不过 → `blocked`。
+- **票面隔离**：票只含 `code/instr/blocks/executor/deliver`（+ 自己的返工单）；`executor` 标 main/sub/human；
+  blocks 只来自上游**程序节点**的 out.json；`readFiles` 允许集把 blocks 给的文���也算进来。
+- **字典驱动**：节点表零 `title` 字面量，标题与指令一律来自字典。
+
+### 三、接单链路的两处硬伤（2026-11-19 用户实测抓出）
+- **每个会话一个「肥鱼接单」实例**：会话键原来先查 boot/DOM/URL，全落空时回落到 localStorage 的**随机键**——
+  那个键在所有会话里是同一个，于是全站共用一个实例。现在先问宿主「当前选中哪个会话」
+  （`uiSession.current` 的 binding 快照 `{key}`，退路 `sessions.list.getSnapshot().current`），
+  切会话立刻生效（不缓存），切会话时还会清掉上一个会话选中的单（`viewRun`）。
+- **下单后程序自己把票送进会话**（用户："没有程序向主 Agent Submit"）：
+  `/start` 成功后由宿主侧调用内核入口 `sessionController.commands.prompt`
+  （`{requestId, sessionId, mode:'queue', content:[{type:'text',text}]}`，与客户端按发送同一条路），
+  送进去的是「run 目录 + 首节信号码 + 字典里的指令 + 怎么 step/done」。
+  送不进去不静默：写 `order-submitted.json`、`/state.submitted` 可见、下单回执里也直接说「未能自动开跑：<原因>」。
+
+### 判据
+新增 11 个测试文件 37 例（signals 6 / signal-code 3 / program 5 / chain 2 / alternation 4 / rework 4 / isolation 3 /
+dictionary-driven 3 / order-submit 3 / session-isolation 1 / client-session 3）；
+`npm test` 全绿（逐文件独立进程，61 个文件）。
+
+---
+
 ## 0.46.0（未发布）· 判据必须可量：量不了的判据不许过闸
 
 > 回灌上游原件：否。用户点破：「走 selfloop 的需求，居然连"做完"的标准都达不到」。

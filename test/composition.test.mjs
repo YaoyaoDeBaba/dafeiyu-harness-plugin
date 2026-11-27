@@ -128,7 +128,8 @@ function reachedVerify(dir, minCorr, refProfile) {
     restate: '测试', confirmed: true, anchors: [{ kind: 'text', ref: 'icon', why: 'x' }],
     criteria: [{ id: 'C1', kind: 'profile', metric: 'rowProfile', ...(minCorr === undefined ? {} : { minCorr }) }],
   }))
-  writeFileSync(join(dir, 'verify.json'), JSON.stringify({ runs: true, visible: true, shots: ['refs/ref.png'] }))
+  // 0.52 起帧证据闸要 servedSha（本用例验的是结构指纹闸，给占位值即可）
+  writeFileSync(join(dir, 'verify.json'), JSON.stringify({ runs: true, visible: true, servedSha: 'TEST0000SERVED', shots: ['refs/ref.png'], servedSha: 'TEST0000SERVED' }))
   mkdirSync(join(dir, 'forms'), { recursive: true })
   writeFileSync(join(dir, 'forms', '2.3-verify-r1.json'), JSON.stringify({
     stage: '2.3-verify-r1',

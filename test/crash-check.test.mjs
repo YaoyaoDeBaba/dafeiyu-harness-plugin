@@ -169,7 +169,8 @@ test('⑦ checks.verified：verify.shots 列了洋红图 → 不放行；正常�
   mkdirSync(join(dir, 'shots'), { recursive: true })
   writePng(join(dir, 'shots'), 'bad.png', 32, 32, solid(32, 32, [255, 0, 255]))
   writePng(join(dir, 'shots'), 'ok.png', 64, 64, noise(64, 64))
-  const verify = (shots) => writeFileSync(join(dir, 'verify.json'), JSON.stringify({ runs: true, visible: true, shots }))
+  // 0.52 起帧证据闸要求 servedSha（这帧是哪一版代码出的）；本用例只验崩坏自检，给一个占位值
+  const verify = (shots) => writeFileSync(join(dir, 'verify.json'), JSON.stringify({ runs: true, visible: true, shots, servedSha: 'TEST0000SERVED' }))
 
   verify(['shots/bad.png'])
   const bad = checks.verified(dir)
@@ -188,8 +189,38 @@ test('⑧ 崩坏自检优先：数值判据全过（runs/visible=true）也拦',
   const dir = tmp('priority')
   mkdirSync(join(dir, 'shots'), { recursive: true })
   writePng(join(dir, 'shots'), 'blank.png', 32, 32, solid(32, 32, [0, 0, 0]))
-  writeFileSync(join(dir, 'verify.json'), JSON.stringify({ runs: true, visible: true, shots: ['shots/blank.png'] }))
+  writeFileSync(join(dir, 'verify.json'), JSON.stringify({ runs: true, visible: true, servedSha: 'TEST0000SERVED', shots: ['shots/blank.png'] }))
   const out = checks.verified(dir)
   assert.equal(out.length >= 1, true)
   assert.match(out[0], /崩坏自检/, '崩坏自检要排在问题列表最前面：' + out.join('｜'))
+})
+
+test('⑧ 高饱和的**平滑渐变**不算纯色大块，高饱和的**均匀填充**才算（2026-11-20）', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'sl-crash-grad-'))
+  mkdirSync(join(dir, 'shots'), { recursive: true })
+  const w = 64
+  const h = 256
+  // 渐变：整幅从上到下由深蓝到亮蓝（逐块方差≈0，但整个连通域跨度 0.32）
+  const grad = Buffer.alloc(w * h * 3)
+  for (let y = 0; y < h; y += 1) {
+    const t = y / (h - 1)
+    const r = Math.round(20 + 40 * t)
+    const g = Math.round(60 + 60 * t)
+    const b = Math.round(110 + 90 * t)
+    for (let x = 0; x < w; x += 1) {
+      const i = (y * w + x) * 3
+      grad[i] = r
+      grad[i + 1] = g
+      grad[i + 2] = b
+    }
+  }
+  writePng(join(dir, 'shots'), 'sky.png', w, h, grad)
+  const c = crashCheck(join(dir, 'shots', 'sky.png'))
+  assert.equal(c.flatBlock, false, '平滑渐变不该被判纯色大块：' + c.reasons.join('｜'))
+  assert.equal(c.fail, false)
+
+  // 填充：整幅同一个高饱和蓝（跨度 0）—— 这才是"组件没加载"的样子
+  writePng(join(dir, 'shots'), 'fill.png', w, h, solid(w, h, [20, 80, 200]))
+  const c2 = crashCheck(join(dir, 'shots', 'fill.png'))
+  assert.equal(c2.flatBlock, true, '均匀填充必须被判纯色大块')
 })

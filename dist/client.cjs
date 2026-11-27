@@ -24,16 +24,59 @@ const STATE_ROUTE = '/plugins/dsh-selfloop/state'
 const WINDOW_ROUTE = '/plugins/dsh-selfloop/window'
 const INTERRUPT_ROUTE = '/plugins/dsh-selfloop/interrupt'
 const ANSWERS_ROUTE = '/plugins/dsh-selfloop/intent-answers'
+const FORM_SUBMIT_ROUTE = '/plugins/dsh-selfloop/form-submit'
+const FORM_ATTACH_ROUTE = '/plugins/dsh-selfloop/form-attach'
 const SHOT_ROUTE = '/plugins/dsh-selfloop/shot'
 const START_ROUTE = '/plugins/dsh-selfloop/start'
+const REPORT_ROUTE = '/plugins/dsh-selfloop/client-report'
 
 /**
- * 会话键：一个 DSH 会话一个订单（用户规则：每个顶层对话一个「肥鱼接单」实例，互不影响）。
- * 探测顺序（2026-11-18 加固）：宿主 boot → window 上的会话钩子 → DOM 属性 → URL → 本地持久随机键。
- * **必须永远返回非空**：以前探测失败就返回 ''，于是 /state 不带 session，服务端回落到全局指针/最近 run，
- * 两个对话就互相串单——"跨对话的问题也还在"就是这么来的。
+ * 插件上下文（apply(ctx) 时记下来）。用它读宿主服务——**每次调用都重新取**，
+ * 因为 apply 跑在服务就绪之前，一次性捕获会把 undefined 永久缓存。
  */
+let clientCtx = null
+function ctxService(name) {
+  try {
+    const direct = clientCtx && clientCtx[name]
+    if (direct) return direct
+  } catch (e) { /* 未声明 inject 时读属性会抛，走 ctx.get */ }
+  try {
+    return clientCtx && typeof clientCtx.get === 'function' ? clientCtx.get(name, true) : undefined
+  } catch (e) { return undefined }
+}
+
+/**
+ * 当前选中的会话 id —— 官方权威来源（2026-11-19 用户报「所有会话共用一个肥鱼接单」）。
+ * ① uiSession.current 是 binding：getSnapshot() 给 { key: sessionId }（这一代宿主就是它）；
+ *    老版本可能是 .value。
+ * ② 退路 sessions.list.getSnapshot().current。
+ * 都拿不到才回落下面的 boot / DOM / URL / localStorage —— 那条链正是"全站共用"的成因，
+ * 因为 localStorage 的随机键在所有会话里是同一个。
+ */
+function currentSessionId() {
+  const ui = ctxService('uiSession')
+  try {
+    const binding = ui && ui.current
+    const snap = binding && (typeof binding.getSnapshot === 'function' ? binding.getSnapshot() : binding.value)
+    if (snap && typeof snap === 'object') {
+      const k = snap.key || snap.sessionId
+      if (typeof k === 'string' && k.trim()) return k.trim()
+    }
+  } catch (e) { /* 服务还没起来 */ }
+  const sessions = ctxService('sessions')
+  try {
+    const list = sessions && sessions.list
+    const cur = list && typeof list.getSnapshot === 'function' ? list.getSnapshot().current : undefined
+    if (typeof cur === 'string' && cur.trim()) return cur.trim()
+  } catch (e) { /* 同上 */ }
+  return ''
+}
+
 function sessionKey() {
+  try {
+    const live = currentSessionId()
+    if (live) return live
+  } catch (e) { /* 继续老链路 */ }
   try {
     const g = typeof window !== 'undefined' ? window : undefined
     const boot = (g && g.__DSH_BOOT__) || {}
@@ -95,12 +138,13 @@ const CSS = [
 '.sl-mode .mhead{display:flex;align-items:center;gap:8px;padding:8px 14px;background:#f4f8ff;border-bottom:1px solid #e6effd;font-size:12px;color:#1a73e8;border-radius:16px 16px 0 0}',
 '.sl-mode .mhead .tag{background:#1a73e8;color:#fff;border-radius:5px;padding:1px 6px;font-size:11px}',
 '.sl-mode .mhead .x{margin-left:auto;cursor:pointer;color:#8a8f98}',
-'.sl-refs{display:flex;gap:8px;padding:12px 14px 0;flex-wrap:wrap}',
+'.sl-compose{display:flex;gap:10px;padding:8px 14px 6px;align-items:stretch}',
+'.sl-refs{display:flex;gap:8px;padding:0;flex-wrap:wrap;align-content:flex-start;flex:0 0 auto;max-width:42%}',
 '.sl-ref{width:62px;height:76px;border-radius:8px;background:linear-gradient(135deg,#dfe3e8,#cfd5dc);position:relative;overflow:hidden}',
 '.sl-ref img{width:100%;height:100%;object-fit:cover;display:block}',
 '.sl-ref .rm{position:absolute;top:2px;right:2px;width:15px;height:15px;border-radius:8px;background:rgba(0,0,0,.45);color:#fff;font-size:10px;line-height:15px;text-align:center;cursor:pointer}',
 '.sl-addref{width:62px;height:76px;border:1px dashed #c9ced6;border-radius:8px;display:grid;place-items:center;color:#9aa0a6;font-size:20px;cursor:pointer}',
-'.sl-mode .req{width:100%;border:0;outline:0;font:inherit;font-size:13.5px;resize:none;padding:10px 14px 4px;min-height:46px;box-sizing:border-box}',
+'.sl-mode .req{flex:1 1 auto;width:auto;border:0;outline:0;font:inherit;font-size:13.5px;resize:vertical;padding:8px 12px;min-height:132px;line-height:1.6;box-sizing:border-box}',
 '.sl-mode .ttl-in{display:block;width:calc(100% - 28px);margin:8px 14px 0;border:1px solid #e6effd;background:#fbfcff;border-radius:8px;padding:6px 9px;font:inherit;font-size:12.5px;outline:0;box-sizing:border-box}',
 '.sl-mode .mfoot{display:flex;align-items:center;gap:8px;padding:8px 12px 10px;font-size:12px;color:#5f6368;flex-wrap:wrap}',
 '.sl-mode .mf-lb{font-size:11px;color:#8a8f98}',
@@ -163,6 +207,8 @@ const CSS = [
 '.sl-foot .st{font-weight:600}',
 '.sl-foot .open{color:#1a73e8}.sl-foot .closed{color:#c0392b}',
 '.sl-thumb{width:100%;aspect-ratio:3/4;object-fit:cover;border-radius:6px;background:#eef0f3;display:block}',
+  '.sl-thumbcell{display:block;text-decoration:none;color:inherit;cursor:zoom-in}',
+  '.sl-thumbcell:active .sl-thumb{opacity:.85}',
 '.sl-btn{background:#1a73e8;color:#fff;border:0;border-radius:7px;padding:6px 12px;font-size:12px;cursor:pointer}',
 '.sl-btn:disabled{background:#dadce0;color:#fff;cursor:not-allowed}',
 '.sl-txt{font-size:12.5px;line-height:1.6;color:#3c4043}',
@@ -220,7 +266,11 @@ const listeners = new Set()
 
 async function fetchJson(url) {
   const res = await fetch(url, { headers: { accept: 'application/json' } })
-  if (!res.ok) throw new Error(url + ' → ' + res.status)
+  if (!res.ok) {
+    const err = new Error(url + ' → ' + res.status)
+    err.status = res.status
+    throw err
+  }
   return res.json()
 }
 
@@ -233,9 +283,63 @@ function runQuery() {
   return parts.length ? '?' + parts.join('&') : ''
 }
 
+/**
+ * 客户端自证（2026-11-19）：把"它到底认成哪个会话"报回宿主。
+ * 为什么需要：用户报「全站共用一个肥鱼接单」，而链路上任何一环（boot / uiSession / DOM / URL）
+ * 都可能悄悄给出同一个 id —— 不落盘就永远只能猜。上报节流：会话变一次或 15 秒一次。
+ */
+let lastReportKey = ''
+let lastReportAt = 0
+async function reportClient(extra) {
+  try {
+    const key = sessionKey()
+    const now = Date.now()
+    if (key === lastReportKey && now - lastReportAt < 15000) return
+    lastReportKey = key
+    lastReportAt = now
+    const boot = (typeof window !== 'undefined' && window.__DSH_BOOT__) || {}
+    let uiKey = ''
+    let hasUi = false
+    try {
+      const ui = ctxService('uiSession')
+      hasUi = !!ui
+      const b = ui && ui.current
+      const snap = b && (typeof b.getSnapshot === 'function' ? b.getSnapshot() : b.value)
+      if (snap && typeof snap === 'object') uiKey = String(snap.key || snap.sessionId || '')
+    } catch (e) { /* 服务不可用 */ }
+    let listKey = ''
+    try {
+      const sessions = ctxService('sessions')
+      const cur = sessions && sessions.list && typeof sessions.list.getSnapshot === 'function' ? sessions.list.getSnapshot().current : ''
+      listKey = typeof cur === 'string' ? cur : ''
+    } catch (e) { /* 同上 */ }
+    await fetch(REPORT_ROUTE, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-selfloop': '1' },
+      body: JSON.stringify(Object.assign({
+        sessionKey: key,
+        uiKey,
+        listKey,
+        hasUiSession: hasUi,
+        bootKeys: { sessionId: boot.sessionId || null, sessionKey: boot.sessionKey || null, threadId: boot.threadId || null },
+        href: String((typeof window !== 'undefined' && window.location && (window.location.pathname + window.location.hash)) || '').slice(0, 120),
+        chips: document.querySelectorAll ? document.querySelectorAll('.sl-chip').length : null,
+      }, extra || {})),
+    })
+  } catch (e) { /* 诊断通道不许成为故障源 */ }
+}
+
+let lastSessionKey = ''
 async function refresh() {
   try {
+    // 用户切了会话（每个会话一个肥鱼接单实例）：别把上一个会话选中的单带过来
+    const sk = sessionKey()
+    if (sk !== lastSessionKey) {
+      lastSessionKey = sk
+      if (viewRun) viewRun = ''
+    }
     const pair = await Promise.all([fetchJson(STATE_ROUTE + runQuery()), fetchJson(WINDOW_ROUTE + runQuery())])
+    void reportClient()
     store.state = pair[0]
     store.window = pair[1]
     store.error = null
@@ -246,8 +350,133 @@ async function refresh() {
       const st = (store.state && store.state.orderState) || ''
       if (st === 'finished' || (node && node !== submitWait.node)) submitWait = null
     }
-  } catch (e) { store.error = e.message }
+  } catch (e) {
+    store.error = e.message
+    // 2026-11-19 用户实测："单已删掉，胶囊还显示之前卡住不动的订单，也下不了新单"。
+    // 根因就在这一行：404（no-active-run）被当成普通错误吞掉，store.state 保留旧值 →
+    // 胶囊继续画旧单、下单前的 orderLive 判断继续拦人。没单就是没单，必须清干净。
+    const st = Number(e && e.status)
+    if (st === 404) {
+      store.state = null
+      store.window = null
+      store.at = Date.now()
+    }
+  }
+  drawFormCard()
   listeners.forEach(function (fn) { try { fn() } catch (e) { /* 单个订阅者失败不影响别人 */ } })
+}
+
+/* ------------------------------------------------------------------ *
+ * 通用表单卡片（2026-11-20）
+ *
+ * 为什么不能只靠 1.9 那套选择题：人节点（用户评审）与调查员节点的表单字段是
+ * 「文本 / 列表 / 枚举」三类混排，选择题渲染不了。而"用户口头说、agent 手写 JSON"
+ * 这条路每次都要有人在中间抄一遍 —— 表单必须有一块自己的界面。
+ *
+ * 这里画一张独立浮卡（不掺进面板的轮次布局）：
+ *   当前节点有 forms/<id>.json 且没填满 → 显示；填满 → 收起。
+ * 提交只写文件，不推进流程：票泵看到文件变了会自己让管线往下走。
+ * ------------------------------------------------------------------ */
+let formCardEl = null
+let formCardSig = ''
+function formCardSignature(f) {
+  const vals = (f.fields || []).map(function (x) { return x.id + '=' + JSON.stringify(x.value) }).join('|')
+  return f.node + '§' + vals
+}
+function drawFormCard() {
+  // 2026-11-24：表单已经改画在面板正文里（humanFormCardHtml），浮层不再画
+  if (panelEl) { if (formCardEl && formCardEl.isConnected) formCardEl.remove(); formCardEl = null; return }
+  const f = store.state && store.state.form
+  if (!f || f.filled) {
+    if (formCardEl && formCardEl.isConnected) formCardEl.remove()
+    formCardEl = null
+    formCardSig = ''
+    return
+  }
+  const sig = formCardSignature(f)
+  if (formCardEl && formCardEl.isConnected && sig === formCardSig) return   // 值变了才重画（别打断输入）
+  formCardSig = sig
+  if (formCardEl && formCardEl.isConnected) formCardEl.remove()
+  const el = document.createElement('div')
+  el.className = 'sl-panel'
+  el.style.cssText = 'position:fixed;right:16px;bottom:16px;width:360px;max-height:70vh;overflow:auto;z-index:2147483000;padding:12px 14px;border-radius:12px;background:#0f172a;color:#e6edf7;box-shadow:0 10px 40px rgba(0,0,0,.45);font-size:13px;line-height:1.5'
+  const head = document.createElement('div')
+  head.style.cssText = 'font-weight:600;margin-bottom:8px'
+  head.textContent = '待你填写：' + (f.title || f.node)
+  el.appendChild(head)
+  const hint = document.createElement('div')
+  hint.style.cssText = 'opacity:.7;margin-bottom:10px;font-size:12px'
+  hint.textContent = '填完点提交，程序会自己往下推（不需要等 Agent）。列表类一行一条。'
+  el.appendChild(hint)
+  const inputs = {}
+  for (const field of (f.fields || [])) {
+    const wrap = document.createElement('div')
+    wrap.style.cssText = 'margin-bottom:10px'
+    const lab = document.createElement('label')
+    lab.style.cssText = 'display:block;margin-bottom:4px;opacity:.9'
+    lab.textContent = field.label || field.id
+    wrap.appendChild(lab)
+    let input
+    if (field.type === 'enum' && Array.isArray(field.options)) {
+      input = document.createElement('select')
+      for (const opt of field.options) {
+        const o = document.createElement('option')
+        o.value = String(opt)
+        o.textContent = String(opt)
+        if (String(field.value || '') === String(opt)) o.selected = true
+        input.appendChild(o)
+      }
+    } else if (field.type === 'list') {
+      input = document.createElement('textarea')
+      input.rows = 3
+      input.value = Array.isArray(field.value) ? field.value.join('\n') : (field.value ? String(field.value) : '')
+    } else {
+      input = document.createElement('input')
+      input.type = 'text'
+      input.value = field.value === null || field.value === undefined ? '' : String(field.value)
+    }
+    input.style.cssText = 'width:100%;box-sizing:border-box;background:#1b263b;color:#e6edf7;border:1px solid #334155;border-radius:8px;padding:6px 8px'
+    wrap.appendChild(input)
+    inputs[field.id] = { field: field, el: input }
+    el.appendChild(wrap)
+  }
+  const btn = document.createElement('button')
+  btn.textContent = '提交表单'
+  btn.style.cssText = 'margin-top:4px;padding:7px 14px;border-radius:8px;border:0;background:#2563eb;color:#fff;cursor:pointer'
+  btn.addEventListener('click', async function () {
+    const values = {}
+    for (const id of Object.keys(inputs)) {
+      const pair = inputs[id]
+      if (pair.field.type === 'list') {
+        values[id] = String(pair.el.value || '').split('\n').map(function (s) { return s.trim() }).filter(Boolean)
+      } else values[id] = String(pair.el.value || '').trim()
+    }
+    btn.disabled = true
+    const r = await postJson(FORM_SUBMIT_ROUTE, { node: f.node, values: values })
+    btn.disabled = false
+    if (r.status === 200) {
+      flash((r.data && r.data.filled) ? '表单已交，程序会自己续推' : '已保存，还有空项没填')
+      lastHtml = ''
+      if (r.data && r.data.filled) { if (formCardEl && formCardEl.isConnected) formCardEl.remove(); formCardEl = null; formCardSig = '' }
+      await refresh()
+    } else flash('提交失败：' + ((r.data && r.data.error) || r.status))
+  })
+  el.appendChild(btn)
+  // 2026-11-23 真机：挂在 body 上的 fixed 卡片可能被 DSH 面板的层级/裁剪吃掉（用户完全看不到）。
+  // 面板容器本身是确定可见的，所以优先挂进面板；没有面板才退回 body。
+  if (panelEl && panelEl.isConnected) {
+    el.style.position = 'static'
+    el.style.right = 'auto'
+    el.style.bottom = 'auto'
+    el.style.width = '100%'
+    el.style.boxShadow = 'none'
+    el.style.background = 'rgba(37,99,235,.12)'
+    el.style.border = '1px solid rgba(37,99,235,.45)'
+    panelEl.insertBefore(el, panelEl.firstChild)
+  } else {
+    document.body.appendChild(el)
+  }
+  formCardEl = el
 }
 
 let pollTimer = null
@@ -303,6 +532,10 @@ function confirmPending(stateOverride) {
   const s = stateOverride === undefined ? store.state : stateOverride
   const c = s && s.confirm
   if (!c || !Array.isArray(c.questions) || !c.questions.length) return false
+  // 2026-11-23：只在「当前节点就是等用户拍板的那个节点」时才提示。
+  // 以前只看"有没有 questions"，于是 1.9 早就过了、跑到 2.4b 还在反复显示那三道题，
+  // 用户看到的现象是"同一份提问表被发了第三次"。
+  if (s && s.confirmOpen === false) return false
   return !(Array.isArray(c.answered) && c.answered.length)
 }
 
@@ -550,7 +783,8 @@ function groupRounds(state) {
   if (!groups.length) {
     const legacy = normalizeRound({
       round: cur,
-      confirm: state && state.confirm,
+      // 只在 confirmOpen 时把确认卡片给出去（否则过了 1.9 这张卡还会一直挂着）
+    confirm: state && state.confirmOpen === false ? null : (state && state.confirm),
       interrupts: state && state.interrupts,
       plan: state && state.plan,
       verify: state && state.verify,
@@ -725,6 +959,7 @@ function roundGroupHtml(g, isCurrent, state) {
 function roundPanelHtml(state, win) {
   if (!state) return statusCardHtml(state)
   let html = statusCardHtml(state)
+  html += humanFormCardHtml(state)
   html += requirementCardHtml(state)
   html += thumbsHtml(state)
   const grouped = groupRounds(state)
@@ -755,9 +990,13 @@ function thumbsHtml(state) {
   const refs = (state.refs || []).slice(0, 8)
   const shots = (state.shots || []).slice(0, 4)
   if (!refs.length && !shots.length) return ''
+  // 2026-11-26 用户反馈：缩略图点不开大图（手机上尤其难受）。
+  // 现在整格是链接：点开 = 新窗口看原图；长按/右键还能「复制图片地址」或另存。
   const cell = function (name, tag) {
-    return '<div><img class="sl-thumb" loading="lazy" src="' + SHOT_ROUTE + '?name=' + encodeURIComponent(name) + '" alt="">' +
-      '<div class="sl-meta" style="display:block;margin-top:2px">' + esc(tag) + '</div></div>'
+    const href = SHOT_ROUTE + '?name=' + encodeURIComponent(name)
+    return '<a class="sl-thumbcell" href="' + href + '" target="_blank" rel="noopener" title="点击看大图：' + esc(tag) + '">' +
+      '<img class="sl-thumb" loading="lazy" src="' + href + '" alt="">' +
+      '<div class="sl-meta" style="display:block;margin-top:2px">' + esc(tag) + '</div></a>'
   }
   let html = '<div class="sl-card gray"><div class="sl-ttl">🖼 参考与产物</div><div class="sl-meta">' + (refs.length + shots.length) + ' 张</div>' +
     '<div style="display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:6px">'
@@ -812,6 +1051,102 @@ function newOrderFooterHtml(state) {
     '</div>'
 }
 
+/* 人节点（2.4b 这类「处置决定」）的表单：画在面板里，跟意向确认同一套交互。
+ * 2026-11-24 真机：浮层卡片被 DSH 的层叠环境遮住，用户根本看不到 → 改成面板内区块。 */
+function humanFormCardHtml(state) {
+  const f = state && state.form
+  if (!f || f.filled) return ''
+  let h = '<div class="sl-card" style="border-color:#2563eb"><div class="sl-ttl">📝 待你填表：' + esc(f.title || f.node) + '</div>'
+  // 2026-11-24 真机：用户抱怨「有表单但没给验收方法（例如 html 链接）」→ 卡片顶部先给怎么看/看什么/哪些没过。
+  const acc = f.accept || null
+  if (acc) {
+    // 2026-11-24 真机：深蓝底 + 深色字看不清（用户要框选才看见）→ 白底蓝字
+    h += '<div class="sl-p" style="background:#eef6ff;color:#0b3a66;border:1px solid #b7d4f5;border-radius:8px;padding:8px;margin-bottom:8px">'
+    h += '<div style="font-weight:600;margin-bottom:4px">怎么看</div>'
+    if (acc.preview) h += '<div style="word-break:break-all"><a href="' + esc(acc.preview) + '" target="_blank" rel="noreferrer" style="color:#1565c0;text-decoration:underline">' + esc(acc.preview) + '</a></div>'
+    else h += '<div style="opacity:.7">（这一轮没有页面链接）</div>'
+    if (acc.shots && acc.shots.length) h += '<div style="margin-top:6px"><b>看什么</b>：' + acc.shots.map((s) => esc(String(s))).join('、') + '</div>'
+    const pass = (acc.pass || []).join('/') || '-'
+    const fail = (acc.fail || []).join('/') || '-'
+    h += '<div style="margin-top:6px"><b>判据</b>：过 ' + esc(pass) + '，未过 ' + esc(fail) + '</div>'
+    if (acc.caveat && acc.caveat.length) {
+      h += '<div style="margin-top:6px;opacity:.85"><b>未过/存疑</b>：</div>'
+      for (const c of acc.caveat) h += '<div style="opacity:.85">· ' + esc(String(c)) + '</div>'
+    }
+    h += '</div>'
+  }
+  h += '<div class="sl-p" style="opacity:.75">填完点「提交表单」，程序自己往下推（不用等 Agent）。列表类一行一条。</div>'
+  for (const fld of (f.fields || [])) {
+    h += '<div class="sl-p" style="margin-top:8px"><b>' + esc(fld.label || fld.id) + '</b></div>'
+    if (fld.type === 'enum' && Array.isArray(fld.options)) {
+      for (const opt of fld.options) {
+        const ck = String(fld.value || '') === String(opt) ? ' checked' : ''
+        h += '<label class="sl-p" style="display:block;cursor:pointer"><input type="radio" name="hform-' + esc(fld.id) + '" value="' + esc(String(opt)) + '"' + ck + '> ' + esc(String(opt)) + '</label>'
+      }
+    } else if (fld.type === 'list') {
+      const v = Array.isArray(fld.value) ? fld.value.join('\n') : (fld.value ? String(fld.value) : '')
+      h += '<textarea data-hform="' + esc(fld.id) + '" rows="3" style="width:100%;box-sizing:border-box">' + esc(v) + '</textarea>'
+    } else {
+      h += '<input data-hform="' + esc(fld.id) + '" type="text" value="' + esc(fld.value == null ? '' : String(fld.value)) + '" style="width:100%;box-sizing:border-box">'
+    }
+  }
+  h += '<div style="margin-top:8px;display:flex;gap:8px;align-items:center">'
+  h += '<button data-act="attach-file" style="padding:6px 10px;border-radius:8px;border:1px solid #b7d4f5;background:#fff;color:#0b3a66;cursor:pointer">＋贴图</button>'
+  h += '<input type="file" accept="image/*" data-attach-input style="display:none">'
+  h += '<span style="opacity:.7;font-size:12px">也可直接 Ctrl+V 粘贴截图</span></div>'
+  h += '<button data-act="submit-form" style="margin-top:10px;padding:7px 14px;border-radius:8px;border:0;background:#2563eb;color:#fff;cursor:pointer">提交表单</button></div>'
+  return h
+}
+
+/** 从面板收表单值（enum→radio、list→按行拆、text→原样） */
+/** 评审贴图：把图片 POST 到 form-attach，然后把相对路径追加到 comments 文本里。 */
+async function attachImageToForm(file) {
+  const f = store.state && store.state.form
+  if (!f) { flash('贴图失败：当前没有可贴的评审表单'); return }
+  if (!file) { flash('贴图失败：没拿到文件'); return }
+  if (!/^image\//.test(file.type)) { flash('只能贴图片（收到 ' + (file.type || '未知类型') + '）'); return }
+  const data = await new Promise((ok, bad) => {
+    const r = new FileReader()
+    r.onload = () => ok(String(r.result || ''))
+    r.onerror = () => bad(new Error('read-failed'))
+    r.readAsDataURL(file)
+  })
+  let res
+  try {
+    res = await postJson(FORM_ATTACH_ROUTE, { node: f.node, name: file.name || 'paste.png', data })
+  } catch (e) {
+    flash('贴图失败：网络/接口异常 ' + String((e && e.message) || e))
+    return
+  }
+  if (!res || !res.ok || !res.data || !res.data.path) {
+    const why = (res && res.data && res.data.error) || (res && res.status) || '未知'
+    flash('贴图失败（' + why + '）' + (why === 'bad-json' ? '：接口没通，多半是宿主没注册这条路由' : ''))
+    return
+  }
+  const ta = panelEl && panelEl.querySelector('[data-hform="comments"]')
+  const line = '![]( ' + res.data.path + ' )'
+  if (ta) ta.value = (ta.value ? ta.value.replace(/\s*$/, '') + '\n' : '') + line
+  flash('已贴图：' + res.data.path + '（记得点提交）')
+}
+async function submitHumanForm() {
+  const f = store.state && store.state.form
+  if (!f || !panelEl) return
+  const values = {}
+  for (const fld of (f.fields || [])) {
+    if (fld.type === 'enum') {
+      const el = panelEl.querySelector('input[name="hform-' + fld.id + '"]:checked')
+      values[fld.id] = el ? el.value : null
+    } else {
+      const el = panelEl.querySelector('[data-hform="' + fld.id + '"]')
+      const raw = el ? String(el.value || '') : ''
+      values[fld.id] = fld.type === 'list' ? raw.split('\n').map((x) => x.trim()).filter(Boolean) : raw
+    }
+  }
+  const need = (f.fields || []).filter((x) => x.type === 'enum' && !values[x.id])
+  if (need.length) { flash('还没选：' + need.map((x) => x.id).join('、')); return }
+  const r = await postJson(FORM_SUBMIT_ROUTE, { node: f.node, values: values })
+  if (r.ok) { flash('已提交，程序会自己往下推'); refresh() } else flash('没发出去：' + ((r.data && r.data.error) || r.status))
+}
 function panelHtml(tab, stateOverride, winOverride) {
   const state = stateOverride === undefined ? store.state : stateOverride
   const win = winOverride === undefined ? store.window : winOverride
@@ -945,6 +1280,12 @@ function ensurePanel() {
     if (ev.target.closest('[data-act="close"]')) { panelEl.classList.remove('on'); return }
     if (ev.target.closest('[data-act="send-vent"]')) { sendVent(); return }
     if (ev.target.closest('[data-act="submit-intent"]')) { submitIntent(); return }
+    if (ev.target.closest('[data-act="submit-form"]')) { submitHumanForm(); return }
+    if (ev.target.closest('[data-act="attach-file"]')) {
+      const inp = panelEl.querySelector('[data-attach-input]')
+      if (inp) inp.click()
+      return
+    }
     if (ev.target.closest('[data-act="order-menu"]')) {
       const menu = panelEl.querySelector('[data-order-menu]')
       if (menu) menu.classList.toggle('on')
@@ -1003,9 +1344,30 @@ function drawPanel() {
   if (bodyAfter && scrollTop) bodyAfter.scrollTop = scrollTop
 }
 
+let attachBound = false
+function bindAttachOnce() {
+  if (attachBound || !panelEl) return
+  attachBound = true
+  panelEl.addEventListener('change', (ev) => {
+    const inp = ev.target.closest && ev.target.closest('[data-attach-input]')
+    if (inp && inp.files && inp.files[0]) attachImageToForm(inp.files[0])
+  })
+  panelEl.addEventListener('paste', (ev) => {
+    const items = (ev.clipboardData && ev.clipboardData.items) || []
+    for (const it of items) {
+      if (it.kind === 'file' && /^image\//.test(it.type)) {
+        const file = it.getAsFile()
+        if (file) { ev.preventDefault(); attachImageToForm(file) }
+        return
+      }
+    }
+  })
+}
+
 function openPanel() {
   try {
     ensurePanel()
+    bindAttachOnce()
     panelEl.classList.add('on')
     startPolling()
     drawPanel()
@@ -1146,9 +1508,12 @@ function modeHtml(state) {
     return '<option value="' + lvl + '"' + (modeForm.research === lvl ? ' selected' : '') + '>调研 ' + lvl + '</option>'
   }).join('')
   return '<div class="mhead"><span class="tag">肥鱼接单</span><span>说清目标 + 放参考，下单后我按闭环流程跑</span><span class="x" data-act="mode-close">退出</span></div>' +
-    '<div class="sl-refs">' + refs + '<div class="sl-addref" data-act="mode-addref">+</div></div>' +
     '<input class="ttl-in" data-title placeholder="标题（可不填，留空自动截取需求首句）" value="' + esc(modeForm.title) + '">' +
-    '<textarea class="req" data-req rows="1" placeholder="要做什么？一句话描述目标，例如：把这个特效调成参考片的样子">' + esc(modeForm.req) + '</textarea>' +
+    // 2026-11-25：参考槽在左、右侧整片区域都能输入（对齐即梦的多模态输入区）
+    '<div class="sl-compose">' +
+      '<div class="sl-refs">' + refs + '<div class="sl-addref" data-act="mode-addref">+</div></div>' +
+      '<textarea class="req" data-req rows="6" placeholder="要做什么？一句话描述目标与验收标准，例如：把这个特效调成参考片的样子">' + esc(modeForm.req) + '</textarea>' +
+    '</div>' +
     '<div class="mfoot">' +
       '<span class="mf-lb">调查模型</span>' + modelSelectHtml('research-model', modeForm.researchModel, models) +
       '<span class="mf-lb">努力程度 · 调查</span>' + effortHtml('research-effort', modeForm.researchEffort, models, modeForm.researchModel) +
@@ -1269,7 +1634,11 @@ async function submitMode() {
     modeForm.execEffort = EFFORT_DEFAULT
     toggleComposerMode(false)
     await refresh()
-    flash('已下单：' + (r.data.run || '') + (refs.length ? '（' + refs.length + ' 个参考）' : '') + (gifSkipped ? ' · GIF 未能拆帧，可能量不了' : ''))
+    const sub = (r.data && r.data.submitted) || null
+    // 2026-11-19：下单 ≠ 开跑。程序有没有把首张票送进主 Agent，必须在回执里说清楚
+    // （送不进去却显示"已下单"，就是用户说的"下单后不会自己开跑"那种沉默失败）。
+    const subText = sub ? (sub.ok ? ' · 已提交给主 Agent' : ' · 未能自动开跑：' + (sub.message || '未知原因')) : ''
+    flash('已下单：' + (r.data.run || '') + (refs.length ? '（' + refs.length + ' 个参考）' : '') + (gifSkipped ? ' · GIF 未能拆帧，可能量不了' : '') + subText)
   } else {
     flash(startErrorText((r.data && r.data.error) || r.status))
   }
@@ -1335,6 +1704,7 @@ function mountHeaderAction(slots, createElement) {
 }
 
 function apply(ctx) {
+  clientCtx = ctx || null
   try {
     injectStyle()
     // 与大肥鱼同款取值顺序：先按属性（声明过 inject 才可读），再 ctx.get，最后才是上下文本身
@@ -1373,6 +1743,12 @@ exports.__ui = {
   modelEfforts: modelEfforts,
   startErrorText: startErrorText,
   sessionKey: sessionKey,
+  currentSessionId: currentSessionId,
+  refresh: refresh,
+  state: function () { return store.state },
+  // 测试用：把假 ctx 塞进来（浏览器里没有调用方）
+  setCtx: function (ctx) { clientCtx = ctx || null },
+  resetSession: function () { lastSessionKey = '' },
   setModeForm: function (patch) { Object.assign(modeForm, patch || {}) },
   modeForm: function () { return Object.assign({}, modeForm) },
   groupRounds: groupRounds,
