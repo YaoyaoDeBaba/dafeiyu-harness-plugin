@@ -930,9 +930,10 @@ test('T17 probe 输出 schema 说得出 template / guard / target / params（新
     assert.ok(schema.properties[k], `PROBE_OUT.properties 缺 ${k}`)
     assert.ok(schema.required.includes(k), `${k} 没进 required（返回值必须稳定给全）`)
   }
-  for (const k of ['readyExpr', 'readbackExpr']) {
-    assert.ok(schema.properties.page.required.includes(k), `page.${k} 没进 required`)
-  }
+  // 2026-11-28：嵌套对象**有意截断**成 { type:'object', additionalProperties:true }（压 tool 定义体积，
+  // 每次请求都要发一遍）；字段说明搬到了 skills/selfloop/references/probe-output.md。
+  // 所以这里不再点名嵌套字段，只确认"它是被有意截断的 object"，且真实返回值仍能过 validate()（下面那条）。
+  assert.deepEqual(schema.properties.page, { type: 'object', additionalProperties: true }, 'page 应是截断后的 object 占位')
   const v = await selfloopProbeTool.execute({})
   assert.deepEqual(validate(schema, v), [])
   assert.equal(v.template, false, 'fire-ray 不是模板')

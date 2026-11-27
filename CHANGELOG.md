@@ -4,6 +4,49 @@
 > 这个文件是 0.3.4 起才有的；0.3.0~0.3.3 的条目是事后补的，按 git 提交信息还原。
 
 
+## 0.54.1 · tool 定义再瘦身：嵌套 object 截断（2026-11-28，大总管 6050ad70 指口径）
+
+> 上一版我只删了字段说明，嵌套结构没动 —— 报的数还是"工作副本塌陷版"的，和实发的 4,448 对不上。
+> 这版真的截断：`properties.<键>` 里深度 ≥1 的 object 一律替成 `{ type:'object', additionalProperties:true }`。
+
+### 实测（`JSON.stringify(schema).length`）
+- `selfloopProbeTool`: 4,448 → **1,639**（相对最初 7,719 = -79%）
+- `selfloopListAdaptersTool`: 1,061 → **445**（相对最初 1,719 = -74%）
+- 参数：probe 341 → 120、list 62 → 62
+- 顶层键与 required **一字未动**（28 / 7 键）；按宿主渲染系数 0.65，prompt 里约 1,065 + 290，每步省 ~4,780 字符（约 5.2%）
+
+### 契约代价（两处测试跟着改）
+- `plugin.test.mjs` T17、`command.test.mjs` ⑧：原来断言"嵌套字段必须进 required"，现改成
+  "嵌套必须是截断占位"；同时**保留** `validate(schema, 真实返回值) === []` —— 返回值照旧全字段给全，
+  只是类型声明不再展开。字段含义见 `skills/selfloop/references/probe-output.md`。
+
+### 判据
+- 全套：npm test 全绿；`plugin` 57/57、`command` / `doctor-schema` 全绿。
+
+## 0.54.0 · frameDiff 吸收件：ignore / blur / rgb / 尺寸补边（2026-11-28）
+
+> 来源：kulovema2012/verifier-loop 的 `payload/verifier-loop/scripts/pixel_diff.py`（MIT）。
+> **不替换**我们的 frameDiff —— 那套口径是烧了七位数 token 趟出来的（亮度差 + 掩膜 + 正对照），
+> 只把它覆盖到、我们没覆盖的四件事吸收进来；**四条默认全关，老调用点行为逐字节不变**。
+
+### 新增（`harness/composition.mjs` 的 frameDiff，第 4 个参数 opts）
+- `ignore: [[x,y,w,h]...]`：矩形挖洞（HUD / 时间戳 / 光标）。不挖的话指标量的可能是 HUD 而不是画面。
+- `mask`：掩膜图，**白色 = 忽略**（与 pixel_diff.py 同口径）。
+- `blur: px`：先两遍可分离 box blur 再比 → 只比色调/构图/光照，不比纹理（重构后纹理全变、观感却对的场景）。
+- `metric: 'rgb'`：按**像素的通道最大差**比较 —— 同亮度换色相时亮度差会互相抵消、看不见。
+- `sizeMismatch: 'pad'`：尺寸不同不抛错，垫到更大画布、**非重叠区按全不同计**（尺寸 bug 藏不住）。
+- 返回值补充 `counted / hit / ignored / padded`（诊断用；老字段 `meanAbsDiff / frac` 不变）。
+- 也支持第三参数传对象：`frameDiff(a, b, { thr, ignore })`。
+
+### 不吸收（明确划掉）
+- `pixel_diff.py` 本体不接（Python + Pillow/numpy 依赖，且我们的量具已有正对照与领域提取器）；
+- `bench.py`（延迟分位数）、`verifier-loop.mjs`（npx 安装器）与本工程无关。
+
+### 判据
+- 新增 `test/framediff-options.test.mjs`（8 例，已进 npm test 链）：每条开关都配"**关掉时结果是另一个值**"，
+  证明它不是空操作；①默认同帧全 0、②尺寸不同默认抛错、③补边 frac>0.1、④挖洞后 frac=0 且 counted 只算未挖、⑤白掩膜生效、⑥模糊后 frac < 原值一半、⑦同亮色相 rgb 抓得到而 lum 抓不到、⑧对象参数可用。
+- 受影响文件回归：framediff-options / composition / crash-check / verified-gates / pipeline / doctor 全绿。
+
 ## 0.53.1 · tool 定义瘦身（2026-11-27，大总管 6050ad70 提）
 
 > 症状：`selfloop_probe` 的返回值类型在 ToolOutputMap 里被展开成 5,053 字符（`selfloop_list_adapters` 另 1,079），

@@ -257,11 +257,10 @@ test('⑧ core 解析 observe、probe 说得清命令观测（输出过 schema�
   assert.equal(v.observe.type, 'command')
   assert.equal(v.observe.metrics.length, 2)
   assert.ok(schema.required.includes('observe'), 'observe 必须进 PROBE_OUT.required')
-  // 仓库纪律：schema 里每个 property 都要在 required 里（返回值必须稳定给全）
-  for (const k of Object.keys(schema.properties.observe.properties)) {
-    assert.ok(schema.properties.observe.required.includes(k), `observe.${k} 没进 required`)
-  }
-  assert.ok(schema.properties.target.required.includes('metrics'), 'target.metrics 没进 required')
+  // 2026-11-28：嵌套对象**有意截断**成 { type:'object', additionalProperties:true }（压 tool 定义体积）。
+  // 契约因此变成两条：① 顶层键仍在 required（返回值稳定给全）；② 真实返回值照样过 validate()。
+  assert.deepEqual(schema.properties.observe, { type: 'object', additionalProperties: true }, 'observe 应是截断后的 object 占位')
+  assert.deepEqual(schema.properties.target, { type: 'object', additionalProperties: true }, 'target 同上')
   const text = selfloopProbeTool.output.render({}, v)[0].text
   assert.match(text, /观测：命令/)
   assert.match(text, /node \.\/command-demo\/probe\.mjs/)

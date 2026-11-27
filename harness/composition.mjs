@@ -413,19 +413,156 @@ export function horizonSag(fileOrImg) {
  * 口径：两张同尺寸帧的逐像素亮度差 → { meanAbsDiff, frac }，frac = 差异 > thr 的像素占比。
  * 尺寸不同直接抛错（那是量法问题，不该静默返回 0）。
  */
-export function frameDiff(a, b, thr = 0.02) {
+/**
+ * 可分离 box blur（模糊的廉价近似；跑两遍接近高斯，够"只比色调不比纹理"用）。
+ * 没有第三方依赖：本仓 harness 不许引 Pillow/numpy 那套。
+ */
+function boxBlur(src, w, h, r) {
+  if (!(r > 0)) return src
+  const tmp = new Float64Array(w * h)
+  const out = new Float64Array(w * h)
+  const win = 2 * r + 1
+  for (let y = 0; y < h; y += 1) {
+    let acc = 0
+    for (let x = -r; x <= r; x += 1) acc += src[y * w + Math.min(w - 1, Math.max(0, x))]
+    for (let x = 0; x < w; x += 1) {
+      tmp[y * w + x] = acc / win
+      acc += src[y * w + Math.min(w - 1, x + r + 1)] - src[y * w + Math.max(0, x - r)]
+    }
+  }
+  for (let x = 0; x < w; x += 1) {
+    let acc = 0
+    for (let y = -r; y <= r; y += 1) acc += tmp[Math.min(h - 1, Math.max(0, y)) * w + x]
+    for (let y = 0; y < h; y += 1) {
+      out[y * w + x] = acc / win
+      acc += tmp[Math.min(h - 1, y + r + 1) * w + x] - tmp[Math.max(0, y - r) * w + x]
+    }
+  }
+  return out
+}
+
+/**
+ * 帧间差异（v1 2026-11-20 / v2 2026-11-28）
+ *
+ * v1 的口径（保留，默认行为逐字节不变）：两张同尺寸帧的逐像素**亮度**差 → { meanAbsDiff, frac }，
+ * frac = 差异 > thr 的像素占比；尺寸不同直接抛错（那是量法问题，不该静默返回 0）。
+ *
+ * v2 只**吸收**了我们原来没覆盖的部分（来源：kulovema2012/verifier-loop 的 pixel_diff.py，MIT）：
+ *   ① ignore：矩形 [x,y,w,h]（可多条）或掩膜图挖掉不该进指标的区域 —— HUD / 时间戳 / 鼠标。
+ *      不挖的话，指标量的可能是 HUD 而不是画面（本项目踩过：全帧 p99 被链身主导）。
+ *   ② blur：先模糊再比 → 只比色调/构图/光照，不比纹理。用在"重构后纹理全变了、观感却对"的场景。
+ *   ③ sizeMismatch='pad'：尺寸不同不再抛错，垫到更大画布、**非重叠区按全不同计**（尺寸 bug 藏不住）。
+ *   ④ metric='rgb'：按通道最大差比较 —— 同亮度换色相时亮度差看不见（亮度是加权和，会互相抵消）。
+ *
+ * 四条都**默认关闭**，所以老调用点（frameDeltaFrac / frameDeltaMean / 帧证据闸）行为不变。
+ *
+ * @param {object} a decodePng 结果
+ * @param {object} b decodePng 结果
+ * @param {number} thr 差异阈值（0~1，按所选 metric 的量纲），默认 0.02
+ * @param {object} [opts] { ignore?:[[x,y,w,h]...], mask?:解码后的灰度图, blur?:半径px, metric?:'lum'|'rgb', sizeMismatch?:'error'|'pad' }
+ * @returns {{meanAbsDiff:number, frac:number, counted:number, hit:number, ignored:number, padded:number}}
+ */
+export function frameDiff(a, b, thr = 0.02, opts = {}) {
+  // 允许 frameDiff(a, b, { thr, ignore }) 这种写法，也保留老的第三个位置参数
+  if (thr && typeof thr === 'object') { opts = thr; thr = Number.isFinite(opts.thr) ? opts.thr : 0.02 }
+  const metric = opts.metric === 'rgb' ? 'rgb' : 'lum'
+  const blur = Number(opts.blur) > 0 ? Math.max(1, Math.round(Number(opts.blur))) : 0
+  const padMode = opts.sizeMismatch === 'pad'
+
   const { width: aw, height: ah } = a
   const { width: bw, height: bh } = b
-  if (aw !== bw || ah !== bh) throw new Error('两帧尺寸不同：' + aw + 'x' + ah + ' vs ' + bw + 'x' + bh)
-  const la = a.lum || lumaOf(a).lum
-  const lb = b.lum || lumaOf(b).lum
+  let W = aw
+  let H = ah
+  if (aw !== bw || ah !== bh) {
+    if (!padMode) throw new Error('两帧尺寸不同：' + aw + 'x' + ah + ' vs ' + bw + 'x' + bh)
+    W = Math.max(aw, bw)
+    H = Math.max(ah, bh)
+  }
+  const n = W * H
+
+  // 取值：lum 取亮度数组，rgb 取三通道（都归一化到 0~1，所以 thr 的量纲一致）
+  const chans = metric === 'rgb' ? 3 : 1
+  const grab = (img, c) => {
+    const { width, height, channels, data } = img
+    const arr = new Float64Array(W * H)
+    const valid = new Uint8Array(W * H)
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        const dst = y * W + x
+        const src = (y * width + x) * channels
+        valid[dst] = 1
+        if (metric === 'lum') {
+          const r = data[src], g = channels >= 3 ? data[src + 1] : r, bb = channels >= 3 ? data[src + 2] : r
+          arr[dst] = LUM(r, g, bb) / 255
+        } else {
+          arr[dst] = data[src + c] / 255
+        }
+      }
+    }
+    return { arr, valid }
+  }
+
+  // ignore：矩形 + 掩膜（白/亮 = 忽略），坐标按目标画布
+  const ignore = new Uint8Array(n)
+  let ignored = 0
+  const boxes = Array.isArray(opts.ignore) ? opts.ignore : []
+  for (const box of boxes) {
+    const [bx, by, bw2, bh2] = (Array.isArray(box) ? box : []).map((v) => Math.round(Number(v) || 0))
+    if (!(bw2 > 0 && bh2 > 0)) continue
+    for (let y = Math.max(0, by); y < Math.min(H, by + bh2); y += 1) {
+      for (let x = Math.max(0, bx); x < Math.min(W, bx + bw2); x += 1) ignore[y * W + x] = 1
+    }
+  }
+  if (opts.mask) {
+    const m = opts.mask
+    const mc = m.channels
+    for (let y = 0; y < Math.min(H, m.height); y += 1) {
+      for (let x = 0; x < Math.min(W, m.width); x += 1) {
+        const p = (y * m.width + x) * mc
+        if (m.data[p] > 127) ignore[y * W + x] = 1   // 白 = 忽略（与 pixel_diff.py 同口径）
+      }
+    }
+  }
+  for (let i = 0; i < n; i += 1) if (ignore[i]) ignored += 1
+
+  // 每个通道各准备一条数组（rgb 要比三通道，lum 只有一条）
+  const A = []
+  const B = []
+  for (let c = 0; c < chans; c += 1) {
+    const ga = grab(a, c)
+    const gb = grab(b, c)
+    let la = ga.arr
+    let lb = gb.arr
+    if (blur) { la = boxBlur(boxBlur(la, W, H, blur), W, H, blur); lb = boxBlur(boxBlur(lb, W, H, blur), W, H, blur) }
+    A.push({ arr: la, valid: ga.valid })
+    B.push({ arr: lb, valid: gb.valid })
+  }
   let sum = 0
   let hit = 0
-  const n = aw * ah
+  let counted = 0
+  let padded = 0
   for (let i = 0; i < n; i += 1) {
-    const d = Math.abs(la[i] - lb[i])
+    if (ignore[i]) continue
+    // 补边：任一侧落在补出来的区域里 → 这个像素算"全不同"（尺寸 bug 不许藏）
+    const isPad = padMode && !(A[0].valid[i] && B[0].valid[i])
+    let d = 0
+    if (isPad) d = 1
+    else {
+      // rgb：一个像素取**通道最大差**（任一通道超阈就算这个像素不同，与 pixel_diff.py 同口径）；
+      // lum：就是亮度差，与 v1 完全一致。
+      for (let c = 0; c < chans; c += 1) {
+        const dc = Math.abs(A[c].arr[i] - B[c].arr[i])
+        if (dc > d) d = dc
+      }
+    }
     sum += d
     if (d > thr) hit += 1
+    counted += 1
+    if (isPad) padded += 1
   }
-  return { meanAbsDiff: n ? sum / n : 0, frac: n ? hit / n : 0 }
+  return {
+    meanAbsDiff: counted ? sum / counted : 0,
+    frac: counted ? hit / counted : 0,
+    counted, hit, ignored, padded,
+  }
 }
