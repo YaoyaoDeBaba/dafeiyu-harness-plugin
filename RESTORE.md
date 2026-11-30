@@ -55,8 +55,8 @@ target 是「目标帧」块，跟路径无关）。它指向【被调客户端�
 （含 resource/lab/vfx/vfx.json 与 _dev/mergeProbe.html 的目录）。
 
 两种填法：
-1）设环境变量再重启宿主：setx VFX_LOOP_CLIENT "D:\work\your-client"
-2）不改包、不用环境变量：selfloop_probe { "clientRoot": "D:\work\your-client" }（必须绝对路径且真实存在）
+1）设环境变量再重启宿主：setx VFX_LOOP_CLIENT "%USERPROFILE%\work\your-client"
+2）不改包、不用环境变量：selfloop_probe { "clientRoot": "%USERPROFILE%\work\your-client" }（必须是绝对路径且真实存在；示例用变量写法，仓库不变量禁止盘符字面量）
 
 填错的表现：
 | 现象 | 含义 |
@@ -90,3 +90,4 @@ target 是「目标帧」块，跟路径无关）。它指向【被调客户端�
 - 上一版：3cd277a（0.53.1）
 - 包：dsh-selfloop-0.54.1.tgz（sha256 见封存回执）
 - 还原后自检：npm test 全绿（675 例）+ node harness/preflight.mjs --run <新建run目录> --check 能起来
+
