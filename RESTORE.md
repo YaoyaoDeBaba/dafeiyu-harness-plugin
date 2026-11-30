@@ -91,3 +91,9 @@ target 是「目标帧」块，跟路径无关）。它指向【被调客户端�
 - 包：dsh-selfloop-0.54.1.tgz（sha256 见封存回执）
 - 还原后自检：npm test 全绿（675 例）+ node harness/preflight.mjs --run <新建run目录> --check 能起来
 
+## 8. 复验环境注意（2026-11-30 实测）
+
+- **Windows 默认 `core.autocrlf=true` 会把 `skills/selfloop` 的 SKILL.md 检出成 5673 B（LF 应为 5597 B），撞仓库 5.5KB 不变量闸**。换机复验前先 `git config --global core.autocrlf false` 再 clone；已 clone 的改完配置要删工作区重检出。
+- 本文件**不在** `dsh-selfloop-0.54.1.tgz` 内（包的 files 白名单不含它）。tgz 只保证「能装、能 probe」；还原说明以仓库 main 或 tag `v0.54.1-sealed` 为准。
+- 封存对照：`v0.54.1` = 代码封存点（ad940eb）；`v0.54.1-sealed` = 代码 + 本还原文档（文档提交之后）。
+
