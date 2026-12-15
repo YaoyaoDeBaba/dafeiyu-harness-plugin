@@ -507,12 +507,34 @@ export const checks = {
    *   exit 2   前四段没查全 —— 这是上游的错，报清楚让前面补，不算这一段失败
    *   其他非0  豆包调用挂了（没登录/超时/网络）—— 原样把 stderr 带出来，别只说「失败了」
    */
+  /**
+   * 探本机 DSH Web 端口：对每个 127.0.0.1 监听端口问一次 /vision/web/status，认领它的就是 DSH。
+   * 用同步 HTTP（spawnSync + node -e）避免把整个 pipeline 改成异步。
+   */
+  discoverWebPort() {
+    // 探测逻辑住在 harness/probe-web-port.mjs：
+    //   ① 那里不用转义（塞进 node -e 的字符串要过两层引号，2026-12-16 现场因此恒返回空）；
+    //   ② 它验的不只是 200，还验响应体是 { ok:true, sites:[] } —— 别的 node 服务也会对任意路径回 200。
+    try {
+      const script = fileURLToPath(new URL('./probe-web-port.mjs', import.meta.url))
+      const res = spawnSync(process.execPath, [script], { encoding: 'utf8', timeout: 30_000 })
+      const found = String(res.stdout || '').trim()
+      return /^\d+$/.test(found) ? found : ''
+    } catch {
+      return ''
+    }
+  },
   advisorRan(dir, node) {
     const key = String((node && node.stageKey) || 'advisor')
     const script = fileURLToPath(new URL('./advisor.mjs', import.meta.url))
-    const port = process.env.DSH_WEB_PORT || ''
+    /*
+     * 端口发现（2026-12-16）：DSH Web 每次启动换端口，所以不能写死、也不方便让用户每次设环境变量。
+     * 顺序：① 显式 DSH_WEB_PORT ② 从 127.0.0.1 的监听表里探（问 /vision/web/status 认领）。
+     * 探不到就明确报错——这一段的整个价值就是真的把方案拿回来，静默跳过等于没做。
+     */
+    const port = process.env.DSH_WEB_PORT || this.discoverWebPort()
     if (port === '') {
-      return ['顾问段要调本机 DSH 的 /vision/web/ask，但没拿到端口：设环境变量 DSH_WEB_PORT（或先起 DSH Web）']
+      return ['顾问段要调本机 DSH 的 /vision/web/ask，但找不到 DSH Web 端口：确认 DSH 桌面正在运行，或显式设 DSH_WEB_PORT']
     }
     const res = spawnSync(process.execPath, [script, '--run', dir, '--port', String(port)], {
       encoding: 'utf8', timeout: 300_000,
