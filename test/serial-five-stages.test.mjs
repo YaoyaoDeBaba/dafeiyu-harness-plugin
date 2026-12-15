@@ -49,3 +49,14 @@ test('任务码字典：111(env) -> 114(advisor) -> 120(absorb) 流转打通', (
   assert.equal(dict.codes['114'].next, '120', '顾问段的下一段必须回到吸收')
   assert.equal(dict.codes['114'].name, 'RESEARCH_ADVISOR')
 })
+test('豆包顾问段是 program 不是 worker（方案 B：程序自己调，不派子代理）', () => {
+  const src = read('harness/pipeline.mjs')
+  // 节点表里 advisor 带 program 标记
+  assert.match(src, /key: 'advisor'[^}]*program: 'advisor'/, 'advisor 必须带 program 标记')
+  // 且走的是 program 分支（push 的是 kind: program）
+  assert.match(src, /if \(st\.program === 'advisor'\)/, '要有 program 分支')
+  assert.match(src, /kind: 'program', code: st\.code, stageKey: st\.key,/, '顾问节点 kind 必须是 program')
+  // 执行函数存在
+  assert.match(src, /^  advisorRan\(dir, node\) \{/m, '要有 advisorRan 执行函数')
+  assert.match(src, /spawnSync\(process\.execPath, \[script/, '要真的去跑 advisor.mjs')
+})

@@ -497,6 +497,37 @@ export const checks = {
    *   summary 非空 + keyPoints ≥3（每条都要能被下一段翻成参数/判据）+ sources ≥1 + corrects[] 是数组。
    * 缺 corrects 等于没检查过前一段 —— 串行的全部价值就在这一步，所以它是硬字段（没有就写 []）。
    */
+  /**
+   * 顾问段（2026-12-16 方案 B）：**程序自己跑** harness/advisor.mjs，然后核它的产物。
+   *
+   * 不是 worker 会为什么：worker 是「派子代理 + 收票」，而这一段我们**不许 agent 插手调用**
+   * （用户实测：它不会调提示词，服从性也低）。所以这里先执行脚本，再复用 researchStage 的形状检查。
+   *
+   * 失败分两种：
+   *   exit 2   前四段没查全 —— 这是上游的错，报清楚让前面补，不算这一段失败
+   *   其他非0  豆包调用挂了（没登录/超时/网络）—— 原样把 stderr 带出来，别只说「失败了」
+   */
+  advisorRan(dir, node) {
+    const key = String((node && node.stageKey) || 'advisor')
+    const script = fileURLToPath(new URL('./advisor.mjs', import.meta.url))
+    const port = process.env.DSH_WEB_PORT || ''
+    if (port === '') {
+      return ['顾问段要调本机 DSH 的 /vision/web/ask，但没拿到端口：设环境变量 DSH_WEB_PORT（或先起 DSH Web）']
+    }
+    const res = spawnSync(process.execPath, [script, '--run', dir, '--port', String(port)], {
+      encoding: 'utf8', timeout: 300_000,
+    })
+    if (res.status === 2) {
+      return ['前四段没查全（advisor.mjs 拒绝开工）：' + String(res.stderr || '').trim().slice(0, 300)]
+    }
+    if (res.status !== 0) {
+      const why = String(res.stderr || res.stdout || '').trim().slice(0, 300)
+      return ['顾问段调用失败（exit ' + res.status + '）：' + (why || '无输出')]
+    }
+    // 脚本跑完了还要核形状（与被替换掉的 worker 段同一套规矩）
+    return this.researchStage(dir, { ...node, stageKey: key, id: '1.3e-advisor' })
+  },
+
   researchStage(dir, node) {
     const key = String((node && node.stageKey) || '')
     if (!key) return ['段门没拿到 stageKey（节点表写漏了）']
@@ -1253,11 +1284,25 @@ export function phase1Nodes(budget) {
     { key: 'frontier', id: '1.3c-frontier', code: '113', tier: 3 },
     { key: 'env', id: '1.3d-env', code: '111', tier: 1 },
     // 豆包顾问（2026-12-16）：tier 1 —— 只要开机就跑，因为它是「动手前唯一一次横向综合」。
-    { key: 'advisor', id: '1.3e-advisor', code: '114', tier: 1 },
+    //
+    // **kind 是 program 不是 worker**（用户 2026-12-16 拍板方案 B）：
+    // 前四段派子代理去查，但这一段不让 agent 调豆包 —— 用户实测它不会调提示词、
+    // 服从性也低（会擅自阉割方案）。改由程序直接跑 `harness/advisor.mjs`：
+    // 提问模板写死在程序里，豆包原话原样写进 stages.advisor.rawText。
+    { key: 'advisor', id: '1.3e-advisor', code: '114', tier: 1, program: 'advisor' },
   ]
   for (const st of RESEARCH_STAGES) {
     if (t < st.tier) continue
-    n.push({ id: st.id, kind: 'worker', code: st.code, stageKey: st.key })
+    if (st.program === 'advisor') {
+      // 程序节点：没有票、不派子代理；跑完自己把结果写进 research.json。
+      n.push({
+        id: st.id, kind: 'program', code: st.code, stageKey: st.key,
+        check: 'advisorRan', transform: 'advisor',
+        accept: [{ file: 'research.json', required: true }],
+      })
+    } else {
+      n.push({ id: st.id, kind: 'worker', code: st.code, stageKey: st.key })
+    }
     n.push({
       id: st.id + '-gate', kind: 'program', check: 'researchStage', code: '013', transform: 'passthrough',
       accept: [{ file: 'research.json', required: true }], stageKey: st.key,
