@@ -516,6 +516,23 @@ export const checks = {
     const src = Array.isArray(st.sources) ? st.sources.filter((x) => String(x || '').trim()) : []
     if (src.length < 1) out.push('stages.' + key + '.sources 为空（URL 或本地 path，至少 1 条）')
     if (!Array.isArray(st.corrects)) out.push('stages.' + key + '.corrects 必须是数组（没有要纠的就写 []）')
+    /*
+     * 豆包顾问段（2026-12-16）比别的段多三条硬要求 —— 因为它的产出是**下游直接抄的施工方案**，
+     * 摘要化就等于让主 Agent 二次转述，转述一次掉一层（用户实测：DS 会擅自阉割缩水）。
+     *
+     *   rawText       豆包原样的完整回答（纯文本、可一键复制）；与 summary 分开存，不许合并
+     *   steps[]       可执行的实现步骤，每条带「改什么/怎么改」，至少 3 条
+     *   inputsFrom[]  明确了它吃的是前四段的哪些结论（引用锚点），没有就等于没读调研
+     */
+    if (key === 'advisor') {
+      const raw = String(st.rawText || '').trim()
+      if (raw === '') out.push('stages.advisor.rawText 为空（豆包答复要原样存，不许只留摘要）')
+      else if (raw.length < 300) out.push('stages.advisor.rawText 只有 ' + raw.length + ' 字，不像一份完整方案')
+      const steps = Array.isArray(st.steps) ? st.steps.filter((x) => String(x || '').trim()) : []
+      if (steps.length < 3) out.push('stages.advisor.steps 只有 ' + steps.length + ' 条（可执行实现步骤至少 3 条）')
+      const from = Array.isArray(st.inputsFrom) ? st.inputsFrom.filter((x) => String(x || '').trim()) : []
+      if (from.length < 2) out.push('stages.advisor.inputsFrom 只有 ' + from.length + ' 条（要说明吃了前四段哪些结论，至少 2 条）')
+    }
     return out
   },
   intent(dir) {
@@ -1210,18 +1227,33 @@ export function phase1Nodes(budget) {
     n.push({ id: '1.10-translate3', kind: 'manager', check: 'intent', code: '131' })
     return n
   }
-  // ── 串行四段调查（0.52；用户 2026-11-27 定的改版）─────────────────────────
-  // 老版是三个并列调查员（环境 / 文献 / 参考各查一摊、互不读对方），代价是后一环纠不了前一环：
-  // 礁石单是主会话手工串行三段，才纠出「slope>0.55 触发率 0%」「湿痕记忆是空操作」两条致命输入；
-  // 并列版会把这两条原样照抄进方案，再白跑三轮。
-  // 新版固定顺序 现实 → 专业 → 前沿 → 环境：每段一张票，段后夹一个程序闸，
-  // 闸核 research.json.stages.<key> 交够没有（summary / keyPoints≥3 / sources≥1 / corrects[]），
-  // 不够就停在原地 —— 下一段不许开工。tier 只决定"这一段跑不跑"，不改变顺序。
+  // ── 串行五段调查（0.55；用户 2026-12-16 定的改版：四段 + 豆包顾问）───────────
+  //
+  // 为什么串行：老版是三个并列调查员（环境 / 文献 / 参考各查一摊、互不读对方），
+  // 代价是后一环纠不了前一环——礁石单是主会话手工串行三段，才纠出「slope>0.55 触发率 0%」
+  // 「湿痕记忆是空操作」两条致命输入；并列版会把这两条原样照抄进方案，再白跑三轮。
+  //
+  // 五段的正确范围（2026-12-16 用户明确）：
+  //   reality  现实知识：愿望涉及的现实物理/数学/艺术/产品知识
+  //   domain   领域知识：愿望翻成行业术语是什么、行业通用做法、现成产品参考
+  //   frontier 前沿知识：GitHub 开源 / 联网文献里的标杆作品
+  //   env      环境知识：本机开发环境、工具、工程约束
+  //   advisor  豆包顾问：前四段汇总喂给豆包，要「技术（编程）实现方案」，纯文本、可一键完整复制
+  //
+  // 豆包段为什么放最后：它是**综合者**，不是调查者——只有前四段都查清了，它的方案才有料。
+  // 也正因为它在最后，它不可能纠正前四段（前四段已经落地），所以它的闸比别人多一条：
+  // 必须交出可直接复制的纯文本方案（rawText），不是摘要。
+  //
+  // 每段一张票，段后夹一个程序闸，闸核 research.json.stages.<key> 交够没有
+  // （summary / keyPoints≥3 / sources≥1 / corrects[]），不够就停在原地 —— 下一段不许开工。
+  // tier 只决定"这一段跑不跑"，不改变顺序。
   const RESEARCH_STAGES = [
     { key: 'reality', id: '1.3a-reality', code: '112', tier: 1 },
     { key: 'domain', id: '1.3b-domain', code: '110', tier: 2 },
     { key: 'frontier', id: '1.3c-frontier', code: '113', tier: 3 },
     { key: 'env', id: '1.3d-env', code: '111', tier: 1 },
+    // 豆包顾问（2026-12-16）：tier 1 —— 只要开机就跑，因为它是「动手前唯一一次横向综合」。
+    { key: 'advisor', id: '1.3e-advisor', code: '114', tier: 1 },
   ]
   for (const st of RESEARCH_STAGES) {
     if (t < st.tier) continue
