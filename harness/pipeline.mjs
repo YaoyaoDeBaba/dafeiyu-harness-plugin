@@ -2435,7 +2435,11 @@ if (isMainModule()) {
     if (!inTemp && process.env.DSH_SELFLOOP_NO_POINTER !== '1') {
       const stateDir = process.env.DSH_SELFLOOP_STATE || join(homedir(), '.dsh', 'dsh-selfloop')
       mkdirSync(stateDir, { recursive: true })
-      writeFileSync(join(stateDir, 'active-run.json'), JSON.stringify({ runDir: dir, at: new Date().toISOString(), cmd }, null, 2), 'utf8')
+      // 2026-12-16：带上发起人的会话 id —— 界面悬浮窗要「按会话显示」，靠它判断这个 run 属于谁。
+      // 谁调 step/done，谁的 DSH_SESSION_ID 就落进指针；拿不到就留空（老指针/命令行手工跑），
+      // 界面侧对空值走「本会话开了闭环才显示」的兜底。
+      const sessionId = typeof process.env.DSH_SESSION_ID === 'string' ? process.env.DSH_SESSION_ID : ''
+      writeFileSync(join(stateDir, 'active-run.json'), JSON.stringify({ runDir: dir, at: new Date().toISOString(), cmd, sessionId }, null, 2), 'utf8')
     }
   } catch { /* 只读文件系统也能照常跑流程 */ }
   if (cmd === 'status') { status(dir); process.exit(0) }
