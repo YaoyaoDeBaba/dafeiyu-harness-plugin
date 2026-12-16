@@ -51,7 +51,19 @@ const rows = nodes.map((n) => {
   const s = signals[n.id]
   const rm = String(n.id).match(/-r(\d+)$/)
   const skipped = !!(rm && stopAt > 0 && (Number(rm[1]) > stopAt || (Number(rm[1]) === stopAt && /^2\.(6|7)-/.test(String(n.id)))))
-  const status = skipped ? 'skipped' : !s ? 'pending' : s.status === 'done' ? 'done' : 'failed'
+  /*
+   * 信号里的 status 只有 done / failed 两种，但 **failed 有两种含义**：
+   * pipeline 打回时写的是 { status:'failed', blocked, retry }：
+   *   - blocked:false → 还能重来（reworkUpstream），是**重试中间态**，几秒后会被 done 覆盖；
+   *   - blocked:true  → 重试次数到顶，真卡住，要人介入。
+   * 早先这里一律算 failed，于是界面上闪一下吓人的红「失败 1」，其实人家正在重跑。
+   */
+  let status
+  if (skipped) status = 'skipped'
+  else if (!s) status = 'pending'
+  else if (s.status === 'done') status = 'done'
+  else if (s.status === 'failed') status = s.blocked === false ? 'retrying' : 'failed'
+  else status = String(s.status || 'pending')
   return {
     id: n.id,
     kind: n.kind,
@@ -65,6 +77,7 @@ const counts = {
   total: rows.length,
   done: rows.filter((x) => x.status === 'done').length,
   failed: rows.filter((x) => x.status === 'failed').length,
+  retrying: rows.filter((x) => x.status === 'retrying').length,
   skipped: rows.filter((x) => x.status === 'skipped').length,
 }
 
