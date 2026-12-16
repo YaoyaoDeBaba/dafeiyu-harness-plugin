@@ -97,37 +97,9 @@ const PHASE1 = {
     '交活：stages.env = { summary, keyPoints[], sources[], corrects[] }，sources 用本地真实路径。',
     doneLine(dir, id)
   ].join('\n'),
-  '1.3e-advisor': (dir, id) => [
-    ...reuseNote(dir, 'research', '顾问段吃的是前四段全部结论，同一个脑子汇总最省事。'),
-    '你是**调查员⑤：豆包顾问**。前面四段已经查完了，你这一段的活是**把它们交给豆包，要一份技术实现方案**。',
-    '【你的输入】' + j(dir, 'research.json') + ' 的 stages.reality / stages.domain / stages.frontier / stages.env 全部读完。',
-    '',
-    '**第一步：拼提问**。把四段结论压成一段提问，原样发给豆包（别改它、别美化）：',
-    '```',
-    '我要做：<用一两句话复述用户想要的东西>',
-    '已经查到的现实约束：<reality 的 keyPoints>',
-    '行业通用做法：<domain 的 keyPoints>',
-    '可参考的标杆作品：<frontier 的 keyPoints>',
-    '本机环境与限制：<env 的 keyPoints>',
-    '请给一份**完整的技术（编程）实现方案**：分步骤讲清楚先做什么后做什么、每个关键参数取什么值、每段代码大概写什么。',
-    '直接给方案正文，不要客套、不要总结、不要问我要不要继续。',
-    '```',
-    '',
-    '**第二步：把它答的原样存下来**。豆包的完整回答写进 stages.advisor.rawText ——',
-    '**纯文本、原样、一个字都别删**。这张票的核心规矩就这一条：',
-    '**摘要化 = 失败。** 摘要一次就掉一层，下一段施工要靠这份原文。',
-    '',
-    '**第三步：拆成可执行步骤**。stages.advisor.steps[] 至少 3 条，每条写「改哪个文件/加什么代码/设什么值」，',
-    '能照着直接干的粒度，不许写「优化一下效果」这种。',
-    '',
-    '**第四步：交代你喂了它什么**。stages.advisor.inputsFrom[] 至少 2 条，',
-    '写明你引用了前四段的哪几条结论（例："reality#2 光比 3:1"、"env#1 本机无 GPU"）。',
-    '漏写等于没读调研，闸不过。',
-    '',
-    '**交活**：stages.advisor = { summary, keyPoints[], sources[], corrects[], rawText, steps[], inputsFrom[] }。',
-    'sources 写豆包（doubao:web）或你实际用的站点。corrects[] 写你发现前四段哪里错了（没有就写 []）。',
-    doneLine(dir, id)
-  ].join('\n'),
+  // 2026-12-16：顾问段（1.3e-advisor）已从 worker 改成 program —— 由程序直接跑 harness/advisor.mjs，
+  // 不再给子代理出票，所以原先那张票模板删掉了（留着只会让人以为它还是子代理）。
+  // 节点定义见 pipeline.mjs 的 RESEARCH_STAGES 与 checks.advisorRan。
   '1.7-absorb': (dir, id) => [
     '你是**主Agent**。这一轮只做吸收：读 research.json 全部 findings，判断哪几条真的改变了做法。',
     '写 ' + j(dir, 'absorbed.json') + '：{ takeaways:[{from, what, apply}], changedApproach:true|false, note }。',
