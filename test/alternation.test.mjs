@@ -14,6 +14,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { allNodes } from '../harness/pipeline.mjs'
+import { seedResearchStages } from './_research-fixture.mjs'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
 const PIPE = join(ROOT, 'harness', 'pipeline.mjs')
@@ -80,7 +81,9 @@ test('③ 端到端：1.2 交活 → 闸自动跑 → 1.3 的票只拿到闸给�
 
 test('④ 兼容老式跳交：直接交 2.3 时，中间的闸由程序自己推进', () => {
   const dir = mkRun()
-  for (const id of ['1.1-preflight', '1.2-translate1', '1.3a-reality', '1.3b-domain', '1.3c-frontier', '1.3d-env', '1.6-gate', '1.7-absorb', '1.8-translate2', '1.9-confirm', '1.10-translate3', '2.1-plan-r1', '2.2-exec-r1']) {
+  // 五段永远全跑：段闸要核 research.json.stages（见 test/_research-fixture.mjs）
+  seedResearchStages(dir)
+  for (const id of ['1.1-preflight', '1.2-translate1', '1.3a-reality', '1.3a-reality-gate', '1.3b-domain', '1.3b-domain-gate', '1.3c-frontier', '1.3c-frontier-gate', '1.3d-env', '1.3d-env-gate', '1.3e-advisor', '1.3e-advisor-gate', '1.3a-reality', '1.3b-domain', '1.3c-frontier', '1.3d-env', '1.6-gate', '1.7-absorb', '1.8-translate2', '1.9-confirm', '1.10-translate3', '2.1-plan-r1', '2.2-exec-r1']) {
     writeFileSync(join(dir, 'stages', id + '.json'), JSON.stringify({ stage: id, status: 'done', code: '001' }))
   }
   mkdirSync(join(dir, 'rounds', 'r1', 'snapshot', 'code'), { recursive: true })

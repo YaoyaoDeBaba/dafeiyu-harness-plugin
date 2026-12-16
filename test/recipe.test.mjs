@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { seedResearchStages } from './_research-fixture.mjs'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
 const PIPE = join(ROOT, 'harness', 'pipeline.mjs')
@@ -43,7 +44,9 @@ function makeGateRun(withRecipe, research = 'high') {
     findings: baseFindings(withRecipe),
     extracted: [{ what: 'sigma_m', value: 0.05, min: 0.04, max: 0.06 }],
   }))
-  for (const id of ['1.1-preflight', '1.2-translate1', '1.3a-reality', '1.3b-domain', '1.3d-env']) {
+  // 五段永远全跑：段闸要核 research.json.stages（见 test/_research-fixture.mjs）
+  seedResearchStages(dir)
+  for (const id of ['1.1-preflight', '1.2-translate1', '1.3a-reality', '1.3a-reality-gate', '1.3b-domain', '1.3b-domain-gate', '1.3c-frontier', '1.3c-frontier-gate', '1.3d-env', '1.3d-env-gate', '1.3e-advisor', '1.3e-advisor-gate', '1.3a-reality', '1.3b-domain', '1.3d-env']) {
     writeFileSync(join(dir, 'stages', id + '.json'), JSON.stringify({ stage: id, status: 'done' }))
   }
   return dir
@@ -86,7 +89,7 @@ function execRun(roundBody) {
   writeFileSync(join(dir, 'requirement.md'), '# 需求\n')
   writeFileSync(join(dir, 'budget.json'), JSON.stringify({ research: 'low', maxRounds: 1, useCritic: false, resupply: false }))
   writeFileSync(join(dir, 'research.json'), JSON.stringify({ findings: [], extracted: [{ what: 'x', value: 1, min: 0.5, max: 1.5 }] }))
-  for (const id of ['1.1-preflight', '1.2-translate1', '1.6-gate', '1.7-absorb', '1.8-translate2', '1.9-confirm', '1.10-translate3', '2.1-plan-r1']) {
+  for (const id of ['1.1-preflight', '1.2-translate1', '1.3a-reality', '1.3a-reality-gate', '1.3b-domain', '1.3b-domain-gate', '1.3c-frontier', '1.3c-frontier-gate', '1.3d-env', '1.3d-env-gate', '1.3e-advisor', '1.3e-advisor-gate', '1.6-gate', '1.7-absorb', '1.8-translate2', '1.9-confirm', '1.10-translate3', '2.1-plan-r1']) {
     writeFileSync(join(dir, 'stages', id + '.json'), JSON.stringify({ stage: id, status: 'done' }))
   }
   writeFileSync(join(dir, 'rounds', '01.json'), JSON.stringify(roundBody))

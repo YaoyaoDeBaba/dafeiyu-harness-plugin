@@ -11,6 +11,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+import { seedResearchStages } from './_research-fixture.mjs'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
 const PIPE = join(ROOT, 'harness', 'pipeline.mjs')
@@ -38,6 +39,8 @@ test('① 执行体分级：worker=sub、manager=main、human=human', () => {
 
   // worker 的票：只把 1.1/1.2 标 done，当前节点就落在 1.3（调查员 = worker）
   const dir2 = mkRun({ userReview: true })
+  // 五段永远全跑：段闸要核 research.json.stages（见 test/_research-fixture.mjs）
+  seedResearchStages(dir)
   for (const id of ['1.1-preflight', '1.2-translate1']) {
     writeFileSync(join(dir2, 'stages', id + '.json'), JSON.stringify({ stage: id, status: 'done', code: '001' }))
   }
@@ -61,7 +64,7 @@ test('③ 允许读的范围来自 blocks：读票面给的文件放行，读别
       exec: { minVariants: 0, requireAB: false, requireBaseline: false, enforceReadFiles: true },
       maxRounds: 1,
     })
-    for (const id of ['1.1-preflight', '1.2-translate1', '1.3a-reality', '1.3d-env', '1.6-gate', '1.7-absorb', '1.8-translate2', '1.9-confirm', '1.10-translate3', '2.1-plan-r1']) {
+    for (const id of ['1.1-preflight', '1.2-translate1', '1.3a-reality', '1.3a-reality-gate', '1.3b-domain', '1.3b-domain-gate', '1.3c-frontier', '1.3c-frontier-gate', '1.3d-env', '1.3d-env-gate', '1.3e-advisor', '1.3e-advisor-gate', '1.3a-reality', '1.3d-env', '1.6-gate', '1.7-absorb', '1.8-translate2', '1.9-confirm', '1.10-translate3', '2.1-plan-r1']) {
       writeFileSync(join(dir, 'stages', id + '.json'), JSON.stringify({ stage: id, status: 'done', code: '001' }))
     }
     // 上游程序闸（2.1-plan-r1-gate）的产物：它给的 blocks 里有 plan.json

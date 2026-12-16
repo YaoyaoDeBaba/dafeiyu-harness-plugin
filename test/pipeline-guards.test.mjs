@@ -10,6 +10,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { capabilityPrecheck } from '../harness/intent.mjs'
+import { seedResearchStages } from './_research-fixture.mjs'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
 const PIPE = join(ROOT, 'harness', 'pipeline.mjs')
@@ -38,7 +39,9 @@ function signal(dir, id, extra) {
 
 // 让 currentNode 停在 1.10-translate3
 function upToIntent(dir) {
-  for (const id of ['1.1-preflight', '1.2-translate1', '1.6-gate', '1.7-absorb', '1.8-translate2', '1.9-confirm']) signal(dir, id)
+  // 五段永远全跑：段闸要核 research.json.stages（见 test/_research-fixture.mjs）
+  seedResearchStages(dir)
+  for (const id of ['1.1-preflight', '1.2-translate1', '1.3a-reality', '1.3a-reality-gate', '1.3b-domain', '1.3b-domain-gate', '1.3c-frontier', '1.3c-frontier-gate', '1.3d-env', '1.3d-env-gate', '1.3e-advisor', '1.3e-advisor-gate', '1.6-gate', '1.7-absorb', '1.8-translate2', '1.9-confirm']) signal(dir, id)
 }
 
 function writeIntent(dir, criteria) {
@@ -143,7 +146,7 @@ test('⑧ direction 是 dir 的别名，也被认', () => {
 // ───────────── ② 出票前自查 ─────────────
 test('⑨ 2.2-exec-r1 出票时就提示 rounds/01.json 缺字段（不拦，仍出票 exit 10）', () => {
   const dir = makeRun()
-  for (const id of ['1.1-preflight', '1.2-translate1', '1.6-gate', '1.7-absorb', '1.8-translate2', '1.9-confirm', '1.10-translate3', '2.1-plan-r1']) signal(dir, id)
+  for (const id of ['1.1-preflight', '1.2-translate1', '1.3a-reality', '1.3a-reality-gate', '1.3b-domain', '1.3b-domain-gate', '1.3c-frontier', '1.3c-frontier-gate', '1.3d-env', '1.3d-env-gate', '1.3e-advisor', '1.3e-advisor-gate', '1.6-gate', '1.7-absorb', '1.8-translate2', '1.9-confirm', '1.10-translate3', '2.1-plan-r1']) signal(dir, id)
   const r = run('step', '--run', dir)
   assert.equal(r.status, 10, r.stdout)
   assert.match(r.stdout, /交活前自查/)
@@ -170,7 +173,7 @@ test('⑪ capabilityPrecheck：命中与不命中', () => {
 // ───────────── ③ decide=next 后 3.1/3.2 作废 ─────────────
 test('⑫ 老 run 时间兜底：本轮循环比 3.1/3.2 新 → 当前节点回到本轮执行，不再跳过收尾', () => {
   const dir = makeRun({ research: 'low', maxRounds: 2, useCritic: false, resupply: false })
-  for (const id of ['1.1-preflight', '1.2-translate1', '1.6-gate', '1.7-absorb', '1.8-translate2', '1.9-confirm', '1.10-translate3']) signal(dir, id)
+  for (const id of ['1.1-preflight', '1.2-translate1', '1.3a-reality', '1.3a-reality-gate', '1.3b-domain', '1.3b-domain-gate', '1.3c-frontier', '1.3c-frontier-gate', '1.3d-env', '1.3d-env-gate', '1.3e-advisor', '1.3e-advisor-gate', '1.6-gate', '1.7-absorb', '1.8-translate2', '1.9-confirm', '1.10-translate3']) signal(dir, id)
   for (const id of ['2.1-plan-r1', '2.2-exec-r1', '2.3-verify-r1']) signal(dir, id)
   signal(dir, '2.5-decide-r1', { action: 'next' })
   signal(dir, '3.1-summarize'); signal(dir, '3.2-deliver')            // 上一轮留下的
@@ -181,7 +184,7 @@ test('⑫ 老 run 时间兜底：本轮循环比 3.1/3.2 新 → 当前节点回
 
 test('⑬ done 2.5-decide-r1(action=next) → 直接删掉 3.1/3.2 的旧信号', () => {
   const dir = makeRun({ research: 'low', maxRounds: 2, useCritic: false, resupply: false })
-  for (const id of ['1.1-preflight', '1.2-translate1', '1.6-gate', '1.7-absorb', '1.8-translate2', '1.9-confirm', '1.10-translate3']) signal(dir, id)
+  for (const id of ['1.1-preflight', '1.2-translate1', '1.3a-reality', '1.3a-reality-gate', '1.3b-domain', '1.3b-domain-gate', '1.3c-frontier', '1.3c-frontier-gate', '1.3d-env', '1.3d-env-gate', '1.3e-advisor', '1.3e-advisor-gate', '1.6-gate', '1.7-absorb', '1.8-translate2', '1.9-confirm', '1.10-translate3']) signal(dir, id)
   for (const id of ['2.1-plan-r1', '2.2-exec-r1', '2.3-verify-r1']) signal(dir, id)
   signal(dir, '3.1-summarize'); signal(dir, '3.2-deliver')
   writeFileSync(join(dir, 'decide.json'), JSON.stringify({ action: 'next', why: '还差两条判据', nextRoundOrders: [{ task: '改云' }] }))
@@ -196,7 +199,7 @@ test('⑬ done 2.5-decide-r1(action=next) → 直接删掉 3.1/3.2 的旧信号'
 
 test('⑭ decide=stop 时不动 3.1/3.2（收尾照常）', () => {
   const dir = makeRun({ research: 'low', maxRounds: 1, useCritic: false, resupply: false })
-  for (const id of ['1.1-preflight', '1.2-translate1', '1.6-gate', '1.7-absorb', '1.8-translate2', '1.9-confirm', '1.10-translate3', '2.1-plan-r1', '2.2-exec-r1', '2.3-verify-r1']) signal(dir, id)
+  for (const id of ['1.1-preflight', '1.2-translate1', '1.3a-reality', '1.3a-reality-gate', '1.3b-domain', '1.3b-domain-gate', '1.3c-frontier', '1.3c-frontier-gate', '1.3d-env', '1.3d-env-gate', '1.3e-advisor', '1.3e-advisor-gate', '1.6-gate', '1.7-absorb', '1.8-translate2', '1.9-confirm', '1.10-translate3', '2.1-plan-r1', '2.2-exec-r1', '2.3-verify-r1']) signal(dir, id)
   writeFileSync(join(dir, 'decide.json'), JSON.stringify({ action: 'stop', why: '够好了' }))
   run('step', '--run', dir)
   fillDecideForm(dir, 'stop', [])
@@ -209,7 +212,7 @@ test('⑭ decide=stop 时不动 3.1/3.2（收尾照常）', () => {
 // ───────────── ④ 执行员契约（P1）与反早停硬闸（P2）─────────────
 test('⑮ 2.2-exec 出票自带契约：contextBudget / mustProduce / 票面写清下限', () => {
   const dir = makeRun()
-  for (const id of ['1.1-preflight', '1.2-translate1', '1.6-gate', '1.7-absorb', '1.8-translate2', '1.9-confirm', '1.10-translate3', '2.1-plan-r1']) signal(dir, id)
+  for (const id of ['1.1-preflight', '1.2-translate1', '1.3a-reality', '1.3a-reality-gate', '1.3b-domain', '1.3b-domain-gate', '1.3c-frontier', '1.3c-frontier-gate', '1.3d-env', '1.3d-env-gate', '1.3e-advisor', '1.3e-advisor-gate', '1.6-gate', '1.7-absorb', '1.8-translate2', '1.9-confirm', '1.10-translate3', '2.1-plan-r1']) signal(dir, id)
   run('step', '--run', dir)
   const t = JSON.parse(readFileSync(join(dir, 'tickets', '2.2-exec-r1.json'), 'utf8'))
   assert.deepEqual(t.mustProduce, { variants: 3, abFrames: 1 })
@@ -221,7 +224,7 @@ test('⑮ 2.2-exec 出票自带契约：contextBudget / mustProduce / 票面写�
 
 test('⑯ 交活不带 variants[] → 被反早停闸挡住', () => {
   const dir = makeRun()
-  for (const id of ['1.1-preflight', '1.2-translate1', '1.6-gate', '1.7-absorb', '1.8-translate2', '1.9-confirm', '1.10-translate3', '2.1-plan-r1']) signal(dir, id)
+  for (const id of ['1.1-preflight', '1.2-translate1', '1.3a-reality', '1.3a-reality-gate', '1.3b-domain', '1.3b-domain-gate', '1.3c-frontier', '1.3c-frontier-gate', '1.3d-env', '1.3d-env-gate', '1.3e-advisor', '1.3e-advisor-gate', '1.6-gate', '1.7-absorb', '1.8-translate2', '1.9-confirm', '1.10-translate3', '2.1-plan-r1']) signal(dir, id)
   mkdirSync(join(dir, 'rounds'), { recursive: true })
   writeFileSync(join(dir, 'rounds', '01.json'), JSON.stringify({ changes: ['改了 A'], shot: 'shots/a.png' }))
   const r = run('done', '--run', dir, '--stage', '2.2-exec-r1')
@@ -231,7 +234,7 @@ test('⑯ 交活不带 variants[] → 被反早停闸挡住', () => {
 
 test('⑰ 变体数量不足 → 挡住并说清下限', () => {
   const dir = makeRun()
-  for (const id of ['1.1-preflight', '1.2-translate1', '1.6-gate', '1.7-absorb', '1.8-translate2', '1.9-confirm', '1.10-translate3', '2.1-plan-r1']) signal(dir, id)
+  for (const id of ['1.1-preflight', '1.2-translate1', '1.3a-reality', '1.3a-reality-gate', '1.3b-domain', '1.3b-domain-gate', '1.3c-frontier', '1.3c-frontier-gate', '1.3d-env', '1.3d-env-gate', '1.3e-advisor', '1.3e-advisor-gate', '1.6-gate', '1.7-absorb', '1.8-translate2', '1.9-confirm', '1.10-translate3', '2.1-plan-r1']) signal(dir, id)
   mkdirSync(join(dir, 'rounds'), { recursive: true })
   writeFileSync(join(dir, 'rounds', '01.json'), JSON.stringify({ changes: ['改了 A'], shot: 'shots/a.png', variants: [{ name: 'v1', shot: 'shots/v1.png' }], abShots: ['shots/ab.png'] }))
   const r = run('done', '--run', dir, '--stage', '2.2-exec-r1')
@@ -241,7 +244,7 @@ test('⑰ 变体数量不足 → 挡住并说清下限', () => {
 
 test('⑱ 变体够 + A/B 帧够 → 放行', () => {
   const dir = makeRun()
-  for (const id of ['1.1-preflight', '1.2-translate1', '1.6-gate', '1.7-absorb', '1.8-translate2', '1.9-confirm', '1.10-translate3', '2.1-plan-r1']) signal(dir, id)
+  for (const id of ['1.1-preflight', '1.2-translate1', '1.3a-reality', '1.3a-reality-gate', '1.3b-domain', '1.3b-domain-gate', '1.3c-frontier', '1.3c-frontier-gate', '1.3d-env', '1.3d-env-gate', '1.3e-advisor', '1.3e-advisor-gate', '1.6-gate', '1.7-absorb', '1.8-translate2', '1.9-confirm', '1.10-translate3', '2.1-plan-r1']) signal(dir, id)
   mkdirSync(join(dir, 'rounds'), { recursive: true })
   writeFileSync(join(dir, 'rounds', '01.json'), JSON.stringify({
     changes: ['改了 A'], shot: 'shots/a.png',
@@ -255,7 +258,7 @@ test('⑱ 变体够 + A/B 帧够 → 放行', () => {
 
 test('⑲ budget.exec 关掉下限 → 老形状的 round 文件仍能过（向后兼容）', () => {
   const dir = makeRun({ research: 'low', maxRounds: 1, useCritic: false, resupply: false, exec: { minVariants: 0, requireAB: false } })
-  for (const id of ['1.1-preflight', '1.2-translate1', '1.6-gate', '1.7-absorb', '1.8-translate2', '1.9-confirm', '1.10-translate3', '2.1-plan-r1']) signal(dir, id)
+  for (const id of ['1.1-preflight', '1.2-translate1', '1.3a-reality', '1.3a-reality-gate', '1.3b-domain', '1.3b-domain-gate', '1.3c-frontier', '1.3c-frontier-gate', '1.3d-env', '1.3d-env-gate', '1.3e-advisor', '1.3e-advisor-gate', '1.6-gate', '1.7-absorb', '1.8-translate2', '1.9-confirm', '1.10-translate3', '2.1-plan-r1']) signal(dir, id)
   mkdirSync(join(dir, 'rounds'), { recursive: true })
   writeFileSync(join(dir, 'rounds', '01.json'), JSON.stringify({ changes: ['改了 A'], shot: 'shots/a.png', readFiles: [] }))
   const r = run('done', '--run', dir, '--stage', '2.2-exec-r1')
@@ -310,7 +313,7 @@ test('㉓ budget.split=true → 节点表里出现 2.2a-split 与 2.4m-merge，�
 
 test('㉔ 没写 split.json → 2.2a-split 卡住', () => {
   const dir = makeRun({ research: 'low', maxRounds: 1, useCritic: false, resupply: false, split: true })
-  for (const id of ['1.1-preflight', '1.2-translate1', '1.6-gate', '1.7-absorb', '1.8-translate2', '1.9-confirm', '1.10-translate3', '2.1-plan-r1']) signal(dir, id)
+  for (const id of ['1.1-preflight', '1.2-translate1', '1.3a-reality', '1.3a-reality-gate', '1.3b-domain', '1.3b-domain-gate', '1.3c-frontier', '1.3c-frontier-gate', '1.3d-env', '1.3d-env-gate', '1.3e-advisor', '1.3e-advisor-gate', '1.6-gate', '1.7-absorb', '1.8-translate2', '1.9-confirm', '1.10-translate3', '2.1-plan-r1']) signal(dir, id)
   const r = run('done', '--run', dir, '--stage', '2.2a-split-r1')
   assert.equal(r.status, 1, r.stdout)
   assert.match(r.stdout, /缺 split\.json/)
@@ -318,7 +321,7 @@ test('㉔ 没写 split.json → 2.2a-split 卡住', () => {
 
 test('㉕ split.json 只有 1 张票 / 验收缺 dir → 卡住；补全 → 放行', () => {
   const dir = makeRun({ research: 'low', maxRounds: 1, useCritic: false, resupply: false, split: true })
-  for (const id of ['1.1-preflight', '1.2-translate1', '1.6-gate', '1.7-absorb', '1.8-translate2', '1.9-confirm', '1.10-translate3', '2.1-plan-r1']) signal(dir, id)
+  for (const id of ['1.1-preflight', '1.2-translate1', '1.3a-reality', '1.3a-reality-gate', '1.3b-domain', '1.3b-domain-gate', '1.3c-frontier', '1.3c-frontier-gate', '1.3d-env', '1.3d-env-gate', '1.3e-advisor', '1.3e-advisor-gate', '1.6-gate', '1.7-absorb', '1.8-translate2', '1.9-confirm', '1.10-translate3', '2.1-plan-r1']) signal(dir, id)
   writeFileSync(join(dir, 'split.json'), JSON.stringify({ tasks: [{ id: 'T1', goal: '只改云剪影', files: ['src/cloud.js'], accept: [{ id: 'topCoverage', target: 0.72 }] }] }))
   const r1 = run('done', '--run', dir, '--stage', '2.2a-split-r1')
   assert.equal(r1.status, 1, r1.stdout)
@@ -333,7 +336,7 @@ test('㉕ split.json 只有 1 张票 / 验收缺 dir → 卡住；补全 → 放
 
 test('㉖ merge.json 缺 chosen / evidence → 卡住', () => {
   const dir = makeRun({ research: 'low', maxRounds: 1, useCritic: false, resupply: false, split: true })
-  for (const id of ['1.1-preflight', '1.2-translate1', '1.6-gate', '1.7-absorb', '1.8-translate2', '1.9-confirm', '1.10-translate3', '2.1-plan-r1', '2.2a-split-r1', '2.2-exec-r1']) signal(dir, id)
+  for (const id of ['1.1-preflight', '1.2-translate1', '1.3a-reality', '1.3a-reality-gate', '1.3b-domain', '1.3b-domain-gate', '1.3c-frontier', '1.3c-frontier-gate', '1.3d-env', '1.3d-env-gate', '1.3e-advisor', '1.3e-advisor-gate', '1.6-gate', '1.7-absorb', '1.8-translate2', '1.9-confirm', '1.10-translate3', '2.1-plan-r1', '2.2a-split-r1', '2.2-exec-r1']) signal(dir, id)
   writeFileSync(join(dir, 'merge.json'), JSON.stringify({ why: '短' }))
   const r = run('done', '--run', dir, '--stage', '2.4m-merge-r1')
   assert.equal(r.status, 1, r.stdout)
@@ -355,7 +358,7 @@ test('㉗ 2.2a-split / 2.4m-merge 有票模板（不许落进「没有票模板�
 
 test('㉘ 有 split.json 时：exec 票指向窄票，且结果必须覆盖每张票', () => {
   const dir = makeRun({ research: 'low', maxRounds: 1, useCritic: false, resupply: false, split: true })
-  for (const id of ['1.1-preflight', '1.2-translate1', '1.6-gate', '1.7-absorb', '1.8-translate2', '1.9-confirm', '1.10-translate3', '2.1-plan-r1', '2.2a-split-r1']) signal(dir, id)
+  for (const id of ['1.1-preflight', '1.2-translate1', '1.3a-reality', '1.3a-reality-gate', '1.3b-domain', '1.3b-domain-gate', '1.3c-frontier', '1.3c-frontier-gate', '1.3d-env', '1.3d-env-gate', '1.3e-advisor', '1.3e-advisor-gate', '1.6-gate', '1.7-absorb', '1.8-translate2', '1.9-confirm', '1.10-translate3', '2.1-plan-r1', '2.2a-split-r1']) signal(dir, id)
   writeFileSync(join(dir, 'split.json'), JSON.stringify({ tasks: [
     { id: 'T1', goal: '云剪影', files: ['a.js'], accept: [{ id: 'topCoverage', target: 0.72, dir: 'two-sided' }] },
     { id: 'T2', goal: '闪电辉光', files: ['b.js'], accept: [{ id: 'p99', target: 0.70, dir: 'two-sided' }] }

@@ -97,6 +97,30 @@ const TRANSFORMS = {
       hash: sha(readFileSync(p)),
     }]
   },
+  // 1.3e：把豆包给的方案摆成块 —— 一步一块，另加一块「方案原文」
+  //
+  // 这一段是唯一有「外部正文」的节点：research.json.stages.advisor.rawText 是豆包原话，
+  // 施工阶段要照着它干活。所以原文本身也得进块，不能只交 steps 的摘要 —— 摘要化就等于丢料。
+  advisor(dir) {
+    const r = JSON.parse(readFileSync(j(dir, 'research.json'), 'utf8'))
+    const a = (r && r.stages && r.stages.advisor) || {}
+    const raw = typeof a.rawText === 'string' ? a.rawText.trim() : ''
+    const steps = Array.isArray(a.steps) ? a.steps : []
+    const blocks = []
+    if (raw !== '') {
+      blocks.push({
+        code: '001', tag: '顾问方案原文', index: 1,
+        content: { kind: 'text', value: raw },
+        from: '1.3e-advisor', hash: sha(Buffer.from(raw)),
+      })
+    }
+    steps.forEach((s, i) => blocks.push({
+      code: '001', tag: '顾问实现步骤', index: i + 1,
+      content: { kind: 'text', value: String(s) },
+      from: '1.3e-advisor', hash: sha(Buffer.from(String(s))),
+    }))
+    return blocks
+  },
   // 3.2：把交付清单摆成块
   deliver(dir) {
     const d = JSON.parse(readFileSync(j(dir, 'deliver.json'), 'utf8'))

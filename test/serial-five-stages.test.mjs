@@ -22,9 +22,15 @@ test('五段调查：节点表里 advisor 排在 env 之后、总闸之前', () 
   assert.match(src, /id: '1\.3e-advisor', code: '114'/)
 })
 
-test('五段调查：豆包段档位是 1 —— 只要开机就跑', () => {
-  const src = read('harness/pipeline.mjs')
-  assert.match(src, /key: 'advisor'[^}]*tier: 1/, '顾问段不能因为 tier 被跳过')
+test('五段调查：不再按档位筛段 —— 四档都下发全部五段', async () => {
+  // 2026-12-16 用户拍板：high 档静默少跑前沿段，看着像坏了；现在档位只影响验收严格度，
+  // 不再决定哪一段跑不跑。
+  const { phase1Nodes } = await import('../harness/pipeline.mjs')
+  const five = ['1.3a-reality', '1.3b-domain', '1.3c-frontier', '1.3d-env', '1.3e-advisor']
+  for (const research of ['low', 'mid', 'high', 'max']) {
+    const ids = phase1Nodes({ research, maxRounds: 1, useCritic: false }).map((n) => n.id)
+    for (const id of five) assert.ok(ids.includes(id), research + ' 档缺 ' + id)
+  }
 })
 
 test('豆包段闸：rawText 不许为空、不许太短（摘要化 = 失败）', () => {
@@ -36,11 +42,13 @@ test('豆包段闸：rawText 不许为空、不许太短（摘要化 = 失败）
   assert.match(src, /inputsFrom 只有 ' \+ from\.length \+ ' 条/)
 })
 
-test('豆包段票面：提问模板写死在票里，不让主 Agent 现场编', () => {
+test('豆包段不出票（program 节点）：worker 票模板已删', () => {
+  // 顾问段由程序直接跑 harness/advisor.mjs，不派子代理、不出票；
+  // 留着票模板只会让人以为它还是 worker。提问模板在 advisor.mjs 里写死。
   const src = read('harness/tickets.mjs')
-  assert.match(src, /'1\.3e-advisor':/)
-  assert.match(src, /请给一份\*\*完整的技术（编程）实现方案\*\*/, '固定问法要在票里')
-  assert.match(src, /摘要化 = 失败/, '票面要明确禁止摘要')
+  assert.ok(!src.includes("'1.3e-advisor'"), '顾问段是 program 节点，不该再有 worker 票模板')
+  const adv = read('harness/advisor.mjs')
+  assert.match(adv, /请给一份/, '提问模板要在 advisor.mjs 里')
 })
 
 test('任务码字典：111(env) -> 114(advisor) -> 120(absorb) 流转打通', () => {

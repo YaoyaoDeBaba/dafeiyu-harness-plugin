@@ -12,6 +12,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+import { seedResearchStages } from './_research-fixture.mjs'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
 const PIPE = join(ROOT, 'harness', 'pipeline.mjs')
@@ -19,7 +20,7 @@ const stepRun = (dir) => spawnSync(process.execPath, [PIPE, 'step', '--run', dir
 const readJson = (p) => JSON.parse(readFileSync(p, 'utf8'))
 
 // research=mid 档只挂 1.3 一个调查员（1.4/1.5 是更高档位才有的节点），所以上游就是 1.3
-const BEFORE_16 = ['1.1-preflight', '1.2-translate1', '1.3a-reality', '1.3d-env']
+const BEFORE_16 = ['1.1-preflight', '1.2-translate1', '1.3a-reality', '1.3a-reality-gate', '1.3b-domain', '1.3b-domain-gate', '1.3c-frontier', '1.3c-frontier-gate', '1.3d-env', '1.3d-env-gate', '1.3e-advisor', '1.3e-advisor-gate', '1.3a-reality', '1.3d-env']
 const UP = '1.3d-env'
 
 function mkRun({ findings = [] } = {}) {

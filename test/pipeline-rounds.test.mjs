@@ -24,6 +24,13 @@ function fixture(budget) {
   mkdirSync(join(dir, 'forms'), { recursive: true })
   writeFileSync(join(dir, 'requirement.md'), '# 需求\n\n把雷云的电弧做得像参考片那样自然\n')
   writeFileSync(join(dir, 'budget.json'), JSON.stringify(Object.assign({ research: 'low', maxRounds: 2, useCritic: true, userReview: true, resupply: true }, budget || {})))
+  // 五段调查永远全跑（2026-12-16 起不再按档位筛段）：段闸核 research.json.stages.<key>，五段都要写齐。
+  // 1.3e-advisor 是 program 节点、会真的去调豆包，所以由 PHASE1_ALL 把它标完成，不走真实调用。
+  const seg = (k) => ({ summary: k + ' 段小结', keyPoints: ['a', 'b', 'c'], sources: ['http://example.com/' + k], corrects: [] })
+  writeFileSync(join(dir, 'research.json'), JSON.stringify({
+    schema: 'research/1', findings: [], extracted: [],
+    stages: { reality: seg('reality'), domain: seg('domain'), frontier: seg('frontier'), env: seg('env'), advisor: seg('advisor') },
+  }, null, 2))
   return dir
 }
 
@@ -56,12 +63,19 @@ function fillForm(dir, stageId) {
   writeFileSync(join(dir, 'forms', stageId + '.json'), JSON.stringify(form, null, 2))
 }
 
-const PHASE1_LOW = ['1.1-preflight', '1.2-translate1', '1.6-gate', '1.7-absorb', '1.8-translate2', '1.9-confirm', '1.10-translate3']
+/** 五段调查的节点 id（2026-12-16 起永远都在节点表里）。 */
+const RESEARCH_IDS = ['1.3a-reality', '1.3b-domain', '1.3c-frontier', '1.3d-env', '1.3e-advisor']
+/** 阶段 1 全部节点：调查段（含它们的段闸）+ 其余。 */
+const PHASE1_ALL = [
+  '1.1-preflight', '1.2-translate1',
+  ...RESEARCH_IDS.flatMap((id) => [id, id + '-gate']),
+  '1.6-gate', '1.7-absorb', '1.8-translate2', '1.9-confirm', '1.10-translate3',
+]
 
 test('① 2.1-plan-r1 交活后出现 rounds/r1/plan.json', () => {
   // 2026-11-18：2.1 现在还要过活性扫描闸；本用例只测归档，用 probe:false 跳过
   const dir = fixture({ maxRounds: 1, probe: false })
-  markDone(dir, PHASE1_LOW)
+  markDone(dir, PHASE1_ALL)
   writeFileSync(join(dir, 'plan.json'), JSON.stringify({ round: 1, orders: [{ id: 'A', task: '改云生成' }], executor: { model: 'deepseek-v4-pro' } }))
   fillForm(dir, '2.1-plan-r1')
   const out = cli(dir, ['done', '--stage', '2.1-plan-r1'])
@@ -81,7 +95,7 @@ test('① 2.1-plan-r1 交活后出现 rounds/r1/plan.json', () => {
 
 test('② 2.5-decide 交活：未消费的吐槽并进 gapsForNextRound，重复的只算一条', () => {
   const dir = fixture({ maxRounds: 2 })
-  markDone(dir, PHASE1_LOW)
+  markDone(dir, PHASE1_ALL)
   markDone(dir, ['2.1-plan-r1', '2.2-exec-r1', '2.3-verify-r1', '2.4-critique-r1', '2.4b-userreview-r1'])
   const t = '2026-11-17T01:00:00Z'
   const t2 = '2026-11-17T02:00:00Z'
@@ -108,7 +122,7 @@ test('② 2.5-decide 交活：未消费的吐槽并进 gapsForNextRound，重复
 
 test('②b 已经进过 decide 的吐槽不会重复并入', () => {
   const dir = fixture({ maxRounds: 1 })
-  markDone(dir, PHASE1_LOW)
+  markDone(dir, PHASE1_ALL)
   markDone(dir, ['2.1-plan-r1', '2.2-exec-r1', '2.3-verify-r1', '2.4-critique-r1', '2.4b-userreview-r1'])
   writeFileSync(join(dir, 'user-interrupt.jsonl'), JSON.stringify({ at: 'x', stage: '2.2-exec-r1', text: '电弧边缘太亮' }) + '\n')
   writeFileSync(join(dir, 'decide.json'), JSON.stringify({ action: 'stop', gapsForNextRound: ['电弧边缘太亮（用户原话）'] }))
@@ -154,7 +168,7 @@ test('④ sameComplaint / unconsumedInterrupts：按前 8 字 + 相似度，不�
 
 test('⑤ 2.4b 那条老钩子仍在（两个消费点并存）', () => {
   const dir = fixture({ maxRounds: 1 })
-  markDone(dir, PHASE1_LOW)
+  markDone(dir, PHASE1_ALL)
   markDone(dir, ['2.1-plan-r1', '2.2-exec-r1', '2.3-verify-r1', '2.4-critique-r1'])
   writeFileSync(join(dir, 'user-review.json'), JSON.stringify({ by: '用户', shot: 'shots/x.png', verdict: 'withheld', comments: [] }))
   writeFileSync(join(dir, 'user-interrupt.jsonl'), JSON.stringify({ at: 'x', stage: '2.2-exec-r1', text: '电弧像纸带' }) + '\n')

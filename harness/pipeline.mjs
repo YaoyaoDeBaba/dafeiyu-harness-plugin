@@ -526,6 +526,24 @@ export const checks = {
   },
   advisorRan(dir, node) {
     const key = String((node && node.stageKey) || 'advisor')
+    /*
+     * 幂等：产物已经齐了就不再调一次豆包。
+     *
+     * 为什么必须这样：真调一次要 2 分钟 + 一次配额。这条 check 会在「程序节点重跑」时再执行一遍
+     * （比如下游转换器刚修好、或者被打回后重来），那时 research.json 里的答案还是上一次的**真答案**，
+     * 再问一遍纯属白烧配额。判据与段闸同源：rawText 有正文、steps≥3、inputsFrom≥2 才算「交过」。
+     */
+    try {
+      const rj = readJson(j(dir, 'research.json'))
+      const a = rj && rj.stages ? rj.stages.advisor : null
+      const raw = a && typeof a.rawText === 'string' ? a.rawText.trim() : ''
+      const steps = a && Array.isArray(a.steps) ? a.steps : []
+      const froms = a && Array.isArray(a.inputsFrom) ? a.inputsFrom : []
+      if (raw !== '' && steps.length >= 3 && froms.length >= 2) {
+        console.log('顾问段产物已存在（' + raw.length + ' 字 / ' + steps.length + ' 步），跳过重复调用')
+        return checks.researchStage(dir, { ...node, stageKey: key, id: '1.3e-advisor' })
+      }
+    } catch { /* 读不出来就当没交过，走正常调用 */ }
     const script = fileURLToPath(new URL('./advisor.mjs', import.meta.url))
     /*
      * 端口发现（2026-12-16）：DSH Web 每次启动换端口，所以不能写死、也不方便让用户每次设环境变量。

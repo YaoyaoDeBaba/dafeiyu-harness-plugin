@@ -33,7 +33,13 @@ function makeRun(tag) {
 
 /** 把 run 推到「当前节点 = 2.2-exec-r1」：阶段 1 全 done + 2.1-plan-r1 done + 本轮台账 */
 function reachedExec(dir) {
-  for (const id of ['1.1-preflight', '1.2-translate1', '1.6-gate', '1.7-absorb', '1.8-translate2', '1.9-confirm', '1.10-translate3', '2.1-plan-r1']) {
+  // 五段调查永远全跑（2026-12-16 起不按档位筛段）：段闸核 research.json.stages.<key>，五段都要写齐
+  const seg = (k) => ({ summary: k + ' 段小结', keyPoints: ['a', 'b', 'c'], sources: ['http://example.com/' + k], corrects: [] })
+  writeFileSync(join(dir, 'research.json'), JSON.stringify({
+    schema: 'research/1', findings: [], extracted: [],
+    stages: { reality: seg('reality'), domain: seg('domain'), frontier: seg('frontier'), env: seg('env'), advisor: seg('advisor') },
+  }, null, 2))
+  for (const id of ['1.1-preflight', '1.2-translate1', '1.3a-reality', '1.3a-reality-gate', '1.3b-domain', '1.3b-domain-gate', '1.3c-frontier', '1.3c-frontier-gate', '1.3d-env', '1.3d-env-gate', '1.3e-advisor', '1.3e-advisor-gate', '1.6-gate', '1.7-absorb', '1.8-translate2', '1.9-confirm', '1.10-translate3', '2.1-plan-r1']) {
     writeFileSync(join(dir, 'stages', id + '.json'), JSON.stringify({ stage: id, status: 'done', at: new Date().toISOString() }))
   }
   mkdirSync(join(dir, 'shots'), { recursive: true })

@@ -11,6 +11,7 @@ import { createServer } from 'node:http'
 import { mkdirSync, mkdtempSync, writeFileSync, utimesSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { seedResearchStages } from './_research-fixture.mjs'
 
 process.env.DSH_SELFLOOP_STATE = mkdtempSync(join(tmpdir(), 'sl-rel-state-'))
 const { routeHandlers, ROUTES } = await import('../lib/routes.js')
@@ -40,7 +41,13 @@ test('① 节点卡了两小时 → state 必须报 stuck（而不是只写"运�
   const old = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString()
   const dir = makeRun('r-stall', {
     stages: {
-      '1.1-preflight': { status: 'done' }, '1.2-translate1': { status: 'done' }, '1.3a-reality': { status: 'done' },
+      '1.1-preflight': { status: 'done' }, '1.2-translate1': { status: 'done' },
+      // 五段永远全跑（2026-12-16 起不按档位筛段）：不标完成的话当前节点会停在 1.3b-domain
+      '1.3a-reality': { status: 'done' }, '1.3a-reality-gate': { status: 'done' },
+      '1.3b-domain': { status: 'done' }, '1.3b-domain-gate': { status: 'done' },
+      '1.3c-frontier': { status: 'done' }, '1.3c-frontier-gate': { status: 'done' },
+      '1.3d-env': { status: 'done' }, '1.3d-env-gate': { status: 'done' },
+      '1.3e-advisor': { status: 'done' }, '1.3e-advisor-gate': { status: 'done' },
       '1.6-gate': { status: 'done' }, '1.7-absorb': { status: 'done' }, '1.8-translate2': { status: 'done' },
       '1.9-confirm': { status: 'done' }, '1.10-translate3': { status: 'done' }, '2.1-plan-r1': { status: 'done' },
     },
@@ -59,7 +66,13 @@ test('① 节点卡了两小时 → state 必须报 stuck（而不是只写"运�
 test('①b 刚打开的节点 → 不算 stuck（别乱报）', async () => {
   const dir = makeRun('r-fresh', {
     stages: {
-      '1.1-preflight': { status: 'done' }, '1.2-translate1': { status: 'done' }, '1.3a-reality': { status: 'done' },
+      '1.1-preflight': { status: 'done' }, '1.2-translate1': { status: 'done' },
+      // 五段永远全跑（2026-12-16 起不按档位筛段）：不标完成的话当前节点会停在 1.3b-domain
+      '1.3a-reality': { status: 'done' }, '1.3a-reality-gate': { status: 'done' },
+      '1.3b-domain': { status: 'done' }, '1.3b-domain-gate': { status: 'done' },
+      '1.3c-frontier': { status: 'done' }, '1.3c-frontier-gate': { status: 'done' },
+      '1.3d-env': { status: 'done' }, '1.3d-env-gate': { status: 'done' },
+      '1.3e-advisor': { status: 'done' }, '1.3e-advisor-gate': { status: 'done' },
       '1.6-gate': { status: 'done' }, '1.7-absorb': { status: 'done' }, '1.8-translate2': { status: 'done' },
       '1.9-confirm': { status: 'done' }, '1.10-translate3': { status: 'done' }, '2.1-plan-r1': { status: 'done' },
     },
@@ -134,7 +147,13 @@ test('① 首轮执行交付之前，任何阶段都不开吐槽窗口', async (
 test('①b 首轮交付之后、且在看东西的站（2.3/2.4/2.5）才开窗', async () => {
   const dir = makeRun('r-vent-after', {
     stages: {
-      '1.1-preflight': { status: 'done' }, '1.2-translate1': { status: 'done' }, '1.3a-reality': { status: 'done' },
+      '1.1-preflight': { status: 'done' }, '1.2-translate1': { status: 'done' },
+      // 五段永远全跑（2026-12-16 起不按档位筛段）：不标完成的话当前节点会停在 1.3b-domain
+      '1.3a-reality': { status: 'done' }, '1.3a-reality-gate': { status: 'done' },
+      '1.3b-domain': { status: 'done' }, '1.3b-domain-gate': { status: 'done' },
+      '1.3c-frontier': { status: 'done' }, '1.3c-frontier-gate': { status: 'done' },
+      '1.3d-env': { status: 'done' }, '1.3d-env-gate': { status: 'done' },
+      '1.3e-advisor': { status: 'done' }, '1.3e-advisor-gate': { status: 'done' },
       '1.6-gate': { status: 'done' }, '1.7-absorb': { status: 'done' }, '1.8-translate2': { status: 'done' },
       '1.9-confirm': { status: 'done' }, '1.10-translate3': { status: 'done' },
       '2.1-plan-r1': { status: 'done' }, '2.2-exec-r1': { status: 'done' },

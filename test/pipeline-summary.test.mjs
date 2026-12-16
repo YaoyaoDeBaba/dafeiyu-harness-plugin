@@ -15,10 +15,17 @@ function fixture(text) {
   mkdirSync(join(dir, 'stages'), { recursive: true })
   mkdirSync(join(dir, 'tickets'), { recursive: true })
   mkdirSync(join(dir, 'forms'), { recursive: true })
-  // research=low 只产生 1.3；关掉观察员/用户评审/补调研，节点表最小
+  // 关掉观察员/用户评审/补调研，节点表最小；但**五段调查永远全跑**（2026-12-16 起不按档位筛段）
   writeFileSync(join(dir, 'budget.json'), JSON.stringify({ research: 'low', maxRounds: 1, useCritic: false, userReview: false, resupply: false }))
+  // 五段的段闸要核 research.json.stages.<key>，五段都写齐（advisor 靠标完成绕过真实调用）
+  const seg = (k) => ({ summary: k + ' 段小结', keyPoints: ['a', 'b', 'c'], sources: ['http://example.com/' + k], corrects: [] })
+  writeFileSync(join(dir, 'research.json'), JSON.stringify({
+    schema: 'research/1', findings: [], extracted: [],
+    stages: { reality: seg('reality'), domain: seg('domain'), frontier: seg('frontier'), env: seg('env'), advisor: seg('advisor') },
+  }, null, 2))
   // 把所有阶段标 done，只留 3.1
-  const ids = ['1.1-preflight','1.2-translate1','1.3a-reality','1.6-gate','1.7-absorb','1.8-translate2','1.9-confirm','1.10-translate3','2.1-plan-r1','2.2-exec-r1','2.3-verify-r1','2.5-decide-r1']
+  const research = ['1.3a-reality','1.3b-domain','1.3c-frontier','1.3d-env','1.3e-advisor']
+  const ids = ['1.1-preflight','1.2-translate1', ...research.flatMap((id) => [id, id + '-gate']), '1.6-gate','1.7-absorb','1.8-translate2','1.9-confirm','1.10-translate3','2.1-plan-r1','2.2-exec-r1','2.3-verify-r1','2.5-decide-r1']
   for (const id of ids) writeFileSync(join(dir, 'stages', id + '.json'), JSON.stringify({ stage: id, status: 'done' }))
   writeFileSync(join(dir, 'summary.json'), JSON.stringify({ stage: '3.1-summarize', text }))
   writeFileSync(join(dir, 'user-interrupt.jsonl'),

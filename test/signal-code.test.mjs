@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { seedResearchStages } from './_research-fixture.mjs'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
 const PIPE = join(ROOT, 'harness', 'pipeline.mjs')
@@ -17,7 +18,14 @@ const run = (...a) => spawnSync(process.execPath, [PIPE, ...a], { encoding: 'utf
 
 // 上游节点 id → 本轮要验证的码
 const UPSTREAM = [
-  ['1.1-preflight', '010'], ['1.2-translate1', '103'], ['1.6-gate', '011'],
+  ['1.1-preflight', '010'], ['1.2-translate1', '103'],
+  // 五段调查永远全跑（2026-12-16 起不按档位筛段）：它们的信号也得标完成，否则当前节点停在 1.3a
+  ['1.3a-reality', '112'], ['1.3a-reality-gate', '001'],
+  ['1.3b-domain', '110'], ['1.3b-domain-gate', '001'],
+  ['1.3c-frontier', '113'], ['1.3c-frontier-gate', '001'],
+  ['1.3d-env', '111'], ['1.3d-env-gate', '001'],
+  ['1.3e-advisor', '114'], ['1.3e-advisor-gate', '001'],
+  ['1.6-gate', '011'],
   ['1.7-absorb', '120'], ['1.8-translate2', '121'], ['1.9-confirm', '130'], ['1.10-translate3', '131'],
   ['2.1-plan-r1', '300'], ['2.2-exec-r1', '310'],
 ]
@@ -28,7 +36,8 @@ function mkRun({ badCode } = {}) {
   mkdirSync(join(dir, 'stages'), { recursive: true })
   writeFileSync(join(dir, 'requirement.md'), '# 需求\n')
   writeFileSync(join(dir, 'budget.json'), JSON.stringify({ research: 'low', maxRounds: 1, useCritic: false, resupply: false, probe: false }))
-  writeFileSync(join(dir, 'research.json'), JSON.stringify({ findings: [], extracted: [{ what: 'mean', value: 0.3, min: 0.2, max: 0.42 }] }))
+  // 五段的段闸要核 research.json.stages（五段全跑后每段都有一道闸）
+  writeFileSync(join(dir, 'research.json'), JSON.stringify({ stages: { reality: { summary: 'r', keyPoints: ['a','b','c'], sources: ['http://x/1'], corrects: [] }, domain: { summary: 'd', keyPoints: ['a','b','c'], sources: ['http://x/2'], corrects: [] }, frontier: { summary: 'f', keyPoints: ['a','b','c'], sources: ['http://x/3'], corrects: [] }, env: { summary: 'e', keyPoints: ['a','b','c'], sources: ['http://x/4'], corrects: [] }, advisor: { summary: 's', keyPoints: ['a','b','c'], sources: ['http://x/5'], corrects: [] } }, findings: [], extracted: [{ what: 'mean', value: 0.3, min: 0.2, max: 0.42 }] }))
   writeFileSync(join(dir, 'intent.json'), JSON.stringify({ restate: 'r', confirmed: true, anchors: [{ kind: 'text', ref: 'x', why: 'x' }], criteria: [{ id: 'C1', metric: 'mean', target: 0.3, dir: 'two-sided' }] }))
   for (const [id, code] of UPSTREAM) {
     const c = badCode && id === '2.2-exec-r1' ? badCode : code

@@ -9,6 +9,7 @@ import { createServer } from 'node:http'
 import { existsSync, mkdtempSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { seedResearchStages } from './_research-fixture.mjs'
 
 const stateDir = mkdtempSync(join(tmpdir(), 'sl-submit-state-'))
 process.env.DSH_SELFLOOP_STATE = stateDir

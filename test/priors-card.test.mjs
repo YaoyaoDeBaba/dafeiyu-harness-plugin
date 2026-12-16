@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { seedResearchStages } from './_research-fixture.mjs'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
 const PIPE = join(ROOT, 'harness', 'pipeline.mjs')
@@ -22,7 +23,9 @@ function makeRun(opts = {}) {
   writeFileSync(join(dir, 'budget.json'), JSON.stringify({ research: 'low', maxRounds: 1, useCritic: false, resupply: false }))
   const extracted = [...PRIOR_KEYS, ...PARAM_KEYS].map((k) => ({ what: k, value: MEDIANS[k], min: MEDIANS[k] * 0.8, max: MEDIANS[k] * 1.2 }))
   writeFileSync(join(dir, 'research.json'), JSON.stringify({ findings: [], extracted }))
-  for (const id of ['1.1-preflight', '1.2-translate1', '1.6-gate', '1.7-absorb', '1.8-translate2', '1.9-confirm']) {
+  // 五段永远全跑：段闸要核 research.json.stages（见 test/_research-fixture.mjs）
+  seedResearchStages(dir)
+  for (const id of ['1.1-preflight', '1.2-translate1', '1.3a-reality', '1.3a-reality-gate', '1.3b-domain', '1.3b-domain-gate', '1.3c-frontier', '1.3c-frontier-gate', '1.3d-env', '1.3d-env-gate', '1.3e-advisor', '1.3e-advisor-gate', '1.6-gate', '1.7-absorb', '1.8-translate2', '1.9-confirm']) {
     writeFileSync(join(dir, 'stages', id + '.json'), JSON.stringify({ stage: id, status: 'done' }))
   }
   const criteria = opts.criteria || PRIOR_KEYS.map((k) => ({ id: k, metric: k, target: MEDIANS[k], dir: 'two-sided' }))
@@ -105,7 +108,7 @@ test('⑥ 执行员卡片：四段齐全 + 允许读 + 窄票逐条', () => {
     { id: 'T1', goal: '改云体', files: ['src/cloud.js'], accept: [{ id: 'topCoverage', target: 0.7, dir: 'two-sided' }] },
     { id: 'T2', goal: '改闪电', files: ['src/bolt.js'], accept: [{ id: 'p99', target: 0.7, dir: 'two-sided' }] },
   ] }))
-  for (const id of ['1.1-preflight', '1.2-translate1', '1.6-gate', '1.7-absorb', '1.8-translate2', '1.9-confirm', '1.10-translate3', '2.1-plan-r1', '2.2a-split-r1']) {
+  for (const id of ['1.1-preflight', '1.2-translate1', '1.3a-reality', '1.3a-reality-gate', '1.3b-domain', '1.3b-domain-gate', '1.3c-frontier', '1.3c-frontier-gate', '1.3d-env', '1.3d-env-gate', '1.3e-advisor', '1.3e-advisor-gate', '1.6-gate', '1.7-absorb', '1.8-translate2', '1.9-confirm', '1.10-translate3', '2.1-plan-r1', '2.2a-split-r1']) {
     writeFileSync(join(dir, 'stages', id + '.json'), JSON.stringify({ stage: id, status: 'done' }))
   }
   run('step', '--run', dir)
@@ -125,7 +128,7 @@ test('⑦ 读了票面之外的文件 → 交活被挡（S2）', () => {
     { id: 'T1', goal: 'g', files: ['src/cloud.js'], accept: [{ id: 'a', target: 1, dir: 'two-sided' }] },
     { id: 'T2', goal: 'g', files: ['src/bolt.js'], accept: [{ id: 'b', target: 1, dir: 'two-sided' }] },
   ] }))
-  for (const id of ['1.1-preflight', '1.2-translate1', '1.6-gate', '1.7-absorb', '1.8-translate2', '1.9-confirm', '1.10-translate3', '2.1-plan-r1', '2.2a-split-r1']) {
+  for (const id of ['1.1-preflight', '1.2-translate1', '1.3a-reality', '1.3a-reality-gate', '1.3b-domain', '1.3b-domain-gate', '1.3c-frontier', '1.3c-frontier-gate', '1.3d-env', '1.3d-env-gate', '1.3e-advisor', '1.3e-advisor-gate', '1.6-gate', '1.7-absorb', '1.8-translate2', '1.9-confirm', '1.10-translate3', '2.1-plan-r1', '2.2a-split-r1']) {
     writeFileSync(join(dir, 'stages', id + '.json'), JSON.stringify({ stage: id, status: 'done' }))
   }
   const base = { changes: ['x'], shot: 'a.png', abShots: ['ab.png'] }
@@ -156,7 +159,7 @@ test('⑧ 窄票的验收没给实测 → 挡住（S4）', () => {
     { id: 'T1', goal: 'g', files: ['a.js'], accept: [{ id: 'a', target: 1, dir: 'two-sided' }] },
     { id: 'T2', goal: 'g', files: ['b.js'], accept: [{ id: 'b', target: 1, dir: 'two-sided' }] },
   ] }))
-  for (const id of ['1.1-preflight', '1.2-translate1', '1.6-gate', '1.7-absorb', '1.8-translate2', '1.9-confirm', '1.10-translate3', '2.1-plan-r1', '2.2a-split-r1']) {
+  for (const id of ['1.1-preflight', '1.2-translate1', '1.3a-reality', '1.3a-reality-gate', '1.3b-domain', '1.3b-domain-gate', '1.3c-frontier', '1.3c-frontier-gate', '1.3d-env', '1.3d-env-gate', '1.3e-advisor', '1.3e-advisor-gate', '1.6-gate', '1.7-absorb', '1.8-translate2', '1.9-confirm', '1.10-translate3', '2.1-plan-r1', '2.2a-split-r1']) {
     writeFileSync(join(dir, 'stages', id + '.json'), JSON.stringify({ stage: id, status: 'done' }))
   }
   writeFileSync(join(dir, 'rounds', '01.json'), JSON.stringify({

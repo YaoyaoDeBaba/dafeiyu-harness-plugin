@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import { allNodes, checks } from '../harness/pipeline.mjs'
 import { runProgram } from '../harness/program.mjs'
+import { seedResearchStages } from './_research-fixture.mjs'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
 const PIPE = join(ROOT, 'harness', 'pipeline.mjs')
@@ -80,7 +81,9 @@ test('④ 1.6 调研闸：结论与改造前的 checks.researchTier 一致', () 
   writeFileSync(join(dir, 'budget.json'), JSON.stringify({ research: 'mid', maxRounds: 1, useCritic: false, resupply: false, probe: false }))
   // 把 mid 档那两段（现实 + 环境）标成 done，让当前节点落在 1.6
   // 0.52 起串行四段且段后夹闸：mid 只下发 1.3a-reality 与 1.3d-env，段闸核 research.json.stages.<key>
-  for (const id of ['1.1-preflight', '1.2-translate1', '1.3a-reality', '1.3d-env']) {
+  // 五段永远全跑：段闸要核 research.json.stages（见 test/_research-fixture.mjs）
+  seedResearchStages(dir)
+  for (const id of ['1.1-preflight', '1.2-translate1', '1.3a-reality', '1.3a-reality-gate', '1.3b-domain', '1.3b-domain-gate', '1.3c-frontier', '1.3c-frontier-gate', '1.3d-env', '1.3d-env-gate', '1.3e-advisor', '1.3e-advisor-gate', '1.3a-reality', '1.3d-env']) {
     writeFileSync(join(dir, 'stages', id + '.json'), JSON.stringify({ stage: id, status: 'done', code: '001' }))
   }
   const seg = (k) => ({ summary: k, keyPoints: ['a', 'b', 'c'], sources: ['http://example.com/' + k], corrects: [] })

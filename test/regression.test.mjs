@@ -11,6 +11,7 @@ import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { deflateSync } from 'node:zlib'
+import { seedResearchStages } from './_research-fixture.mjs'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
 const PIPE = join(ROOT, 'harness', 'pipeline.mjs')
@@ -127,7 +128,7 @@ const topHeavy = (t) => (t < 0.3 ? 0.78 : t < 0.55 ? 0.78 * (1 - (t - 0.3) / 0.2
 const bottomHeavy = (t) => (t > 0.68 ? 0.78 : 0)
 
 // ── 造 run ─────────────────────────────────────────────────────────────
-const PHASE1 = ['1.1-preflight', '1.2-translate1', '1.6-gate', '1.7-absorb', '1.8-translate2', '1.9-confirm', '1.10-translate3']
+const PHASE1 = ['1.1-preflight', '1.2-translate1', '1.3a-reality', '1.3a-reality-gate', '1.3b-domain', '1.3b-domain-gate', '1.3c-frontier', '1.3c-frontier-gate', '1.3d-env', '1.3d-env-gate', '1.3e-advisor', '1.3e-advisor-gate', '1.6-gate', '1.7-absorb', '1.8-translate2', '1.9-confirm', '1.10-translate3']
 const BEFORE_VERIFY = [...PHASE1, '2.1-plan-r1', '2.2-exec-r1']
 
 function mkRun(opts = {}) {
@@ -253,7 +254,7 @@ test('B 雪花噪点海（均值 0.30 正常、肉眼一眼假）→ 被噪点�
 // ── C 死参数进 variables ────────────────────────────────────────────────
 test('C 死参数进了 plan.variables（改了逐字节相同）→ checks.plan 的活性扫描闸挡住', () => {
   const dir = mkRun({
-    done: ['1.1-preflight', '1.2-translate1', '1.6-gate', '1.7-absorb', '1.8-translate2', '1.9-confirm', '1.10-translate3'],
+    done: ['1.1-preflight', '1.2-translate1', '1.3a-reality', '1.3a-reality-gate', '1.3b-domain', '1.3b-domain-gate', '1.3c-frontier', '1.3c-frontier-gate', '1.3d-env', '1.3d-env-gate', '1.3e-advisor', '1.3e-advisor-gate', '1.6-gate', '1.7-absorb', '1.8-translate2', '1.9-confirm', '1.10-translate3'],
     probe: true,
     extracted: [{ what: 'x', value: 1, min: 0.5, max: 1.5 }],
   })

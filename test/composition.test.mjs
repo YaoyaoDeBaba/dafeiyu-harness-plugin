@@ -19,6 +19,7 @@ const ICON = join(ROOT, 'icon.png')
 
 // ── 极简 PNG 编码（只给测试造夹具；8bit RGB、filter 0）──
 import { deflateSync } from 'node:zlib'
+import { seedResearchStages } from './_research-fixture.mjs'
 function crc32(buf) {
   let c = ~0
   for (let i = 0; i < buf.length; i += 1) {
@@ -116,7 +117,9 @@ test('④ preflight 写出 profile 型 extracted 与结构标量', () => {
 
 function reachedVerify(dir, minCorr, refProfile) {
   mkdirSync(join(dir, 'stages'), { recursive: true })
-  for (const id of ['1.1-preflight', '1.2-translate1', '1.6-gate', '1.7-absorb', '1.8-translate2', '1.9-confirm', '1.10-translate3', '2.1-plan-r1', '2.2-exec-r1']) {
+  // 五段永远全跑：段闸要核 research.json.stages（见 test/_research-fixture.mjs）
+  seedResearchStages(dir)
+  for (const id of ['1.1-preflight', '1.2-translate1', '1.3a-reality', '1.3a-reality-gate', '1.3b-domain', '1.3b-domain-gate', '1.3c-frontier', '1.3c-frontier-gate', '1.3d-env', '1.3d-env-gate', '1.3e-advisor', '1.3e-advisor-gate', '1.6-gate', '1.7-absorb', '1.8-translate2', '1.9-confirm', '1.10-translate3', '2.1-plan-r1', '2.2-exec-r1']) {
     writeFileSync(join(dir, 'stages', id + '.json'), JSON.stringify({ stage: id, status: 'done', by: 'pipeline' }))
   }
   const rjPath = join(dir, 'research.json')
@@ -166,7 +169,7 @@ test('⑦ profile 判据缺 minCorr → 1.10 挡住并说清', () => {
   const dir = makeRun()
   const rj = JSON.parse(readFileSync(join(dir, 'research.json'), 'utf8'))
   mkdirSync(join(dir, 'stages'), { recursive: true })
-  for (const id of ['1.1-preflight', '1.2-translate1', '1.6-gate', '1.7-absorb', '1.8-translate2', '1.9-confirm']) {
+  for (const id of ['1.1-preflight', '1.2-translate1', '1.3a-reality', '1.3a-reality-gate', '1.3b-domain', '1.3b-domain-gate', '1.3c-frontier', '1.3c-frontier-gate', '1.3d-env', '1.3d-env-gate', '1.3e-advisor', '1.3e-advisor-gate', '1.6-gate', '1.7-absorb', '1.8-translate2', '1.9-confirm']) {
     writeFileSync(join(dir, 'stages', id + '.json'), JSON.stringify({ stage: id, status: 'done' }))
   }
   writeFileSync(join(dir, 'intent.json'), JSON.stringify({

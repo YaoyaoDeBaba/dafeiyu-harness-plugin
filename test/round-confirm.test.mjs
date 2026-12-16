@@ -8,6 +8,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { seedResearchStages } from './_research-fixture.mjs'
 
 process.env.DSH_SELFLOOP_STATE = mkdtempSync(join(tmpdir(), 'sl-confirm-state-'))
 const { routeHandlers, ROUTES } = await import('../lib/routes.js')

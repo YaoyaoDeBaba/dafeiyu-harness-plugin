@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { codes, dictVersion, entry, isKnown, loadDict, problemsOf, segmentOf } from '../harness/signals.mjs'
+import { seedResearchStages } from './_research-fixture.mjs'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
 const CLI = join(ROOT, 'harness', 'signals.mjs')
@@ -16,7 +17,8 @@ const CLI = join(ROOT, 'harness', 'signals.mjs')
 test('① 字典能加载，带 dictVersion', () => {
   const d = loadDict()
   assert.ok(d.codes && Object.keys(d.codes).length >= 20, '码太少，字典不完整')
-  assert.match(dictVersion(), /^\d+\.\d+\.\d+$/)
+  // 允许 semver 的预发布/构建后缀（字典里是 1.0.0+advisor-1，加顾问段时带上来的）
+  assert.match(dictVersion(), /^\d+\.\d+\.\d+([-+][0-9A-Za-z.-]+)?$/)
 })
 
 test('② 每个码形状完整：三位数字 + name/audience/instr', () => {
