@@ -28,29 +28,51 @@ const ids = (dir) => {
   return r.stdout.split('\n').map((l) => (l.match(/\[..\] (\S+)/) || [])[1]).filter(Boolean)
 }
 
+/** 五段调查的节点 id（2026-12-16 起不再按档位筛段，这五段永远都在）。 */
+const RESEARCH_IDS = ['1.3a-reality', '1.3b-domain', '1.3c-frontier', '1.3d-env', '1.3e-advisor']
+
+/**
+ * 把五段调查连同它们的段闸都标成完成，并把 research.json.stages 五段写齐。
+ *
+ * 有了它，想直接撞后面节点（2.x / 3.1）的用例不必逐条列 10 个 id；
+ * advisor 段是 program 节点、会真的去调豆包，所以这里必须先标完成，否则测试会卡在那儿等网络。
+ */
+function markResearchDone(dir) {
+  mkdirSync(join(dir, 'stages'), { recursive: true })
+  const seg = (k) => ({ summary: k + ' 段小结', keyPoints: ['a', 'b', 'c'], sources: ['http://example.com/' + k], corrects: [] })
+  writeFileSync(join(dir, 'research.json'), JSON.stringify({
+    schema: 'research/1', findings: [], extracted: [],
+    stages: { reality: seg('reality'), domain: seg('domain'), frontier: seg('frontier'), env: seg('env'), advisor: seg('advisor') },
+  }, null, 2))
+  for (const id of RESEARCH_IDS) {
+    const done = (x) => writeFileSync(join(dir, 'stages', x + '.json'), JSON.stringify({ stage: x, status: 'done', by: 'pipeline', at: new Date().toISOString() }))
+    done(id)
+    done(id + '-gate')
+  }
+}
+
 test('① 默认预算：research=high、1 轮、观察员开；节点表含 1.3/1.4/2.4', () => {
   const dir = makeRun()
   const list = ids(dir)
   assert.ok(list.includes('1.3a-reality'))
   assert.ok(list.includes('1.3b-domain'))
-  assert.ok(!list.includes('1.3c-frontier'), 'high 档不含参考调查')
+  assert.ok(list.includes('1.3c-frontier'), '五段永远全跑，frontier 必须在（2026-12-16 起不再按档位筛段）')
   assert.ok(!list.includes('2.4-critique-r1'), '观察员默认关')
   assert.ok(!list.includes('2.2-exec-r2'), '默认只 1 轮')
 })
 
-test('② low 档：跳过全部调查，只剩转译与执行', () => {
+test('② 档位不再决定跑哪段：low 档五段调查照样全在', () => {
   const dir = makeRun({ research: 'low', maxRounds: 1, useCritic: true })
   const list = ids(dir)
-  for (const id of ['1.3a-reality', '1.3b-domain', '1.3c-frontier']) assert.ok(!list.includes(id), id + ' 不该出现')
-  assert.ok(list.includes('1.6-gate'), '闸仍在（只是档位低）')
+  for (const id of RESEARCH_IDS) assert.ok(list.includes(id), id + ' 必须出现（档位只影响验收严格度）')
+  assert.ok(list.includes('1.6-gate'), '闸仍在')
 })
 
-test('③ mid 档：只有环境调查；max 档三个调查员都在', () => {
-  const mid = ids(makeRun({ research: 'mid', maxRounds: 1, useCritic: true }))
-  assert.ok(mid.includes('1.3a-reality'))
-  assert.ok(!mid.includes('1.3b-domain'))
-  const max = ids(makeRun({ research: 'max', maxRounds: 1, useCritic: true }))
-  assert.ok(max.includes('1.3a-reality') && max.includes('1.3b-domain') && max.includes('1.3c-frontier'))
+test('③ 四档下发的调查段完全一致（都是五段）', () => {
+  for (const tier of ['low', 'mid', 'high', 'max']) {
+    const list = ids(makeRun({ research: tier, maxRounds: 1, useCritic: true }))
+    for (const id of RESEARCH_IDS) assert.ok(list.includes(id), tier + ' 档缺 ' + id)
+  }
 })
 
 test('④ maxRounds=2 → 生成两轮；useCritic=false → 没有评审节点', () => {
@@ -69,18 +91,16 @@ test('⑤ step：1.1 自动过（量过参考），停在 1.2 出票 exit 10', (
 
 test('⑥ 调研闸（1.6-gate）：mid 档缺 environment finding 时卡住', () => {
   const dir = makeRun({ research: 'mid', maxRounds: 1, useCritic: true })
-  // 手动把 mid 档的两段（现实 + 环境）标记完成，直接撞闸
-  // 0.52 起是串行四段：mid 只跑 1.3a-reality 与 1.3d-env，域/前沿两段在 mid 不下发
-  mkdirSync(join(dir, 'stages'), { recursive: true })
-  for (const id of ['1.1-preflight', '1.2-translate1', '1.3a-reality', '1.3d-env']) {
+  // 五段（含 advisor）与段闸先全标完成，直接撞 1.6-gate 的 findings 校验
+  markResearchDone(dir)
+  // 再覆盖 findings：只有 opensource，没有 environment
+  const rj = JSON.parse(readFileSync(join(dir, 'research.json'), 'utf8'))
+  rj.findings = [{ title: 'doc', url: 'https://example.com/doc', kind: 'opensource', used: false }]
+  rj.extracted = [{ what: 'mean', value: 0.3, min: 0.2, max: 0.4 }]
+  writeFileSync(join(dir, 'research.json'), JSON.stringify(rj, null, 2))
+  for (const id of ['1.1-preflight', '1.2-translate1']) {
     writeFileSync(join(dir, 'stages', id + '.json'), JSON.stringify({ stage: id, status: 'done', at: new Date().toISOString() }))
   }
-  // 0.52 的段闸会核 research.json.stages.<key>：两段都写齐，才轮得到"缺 environment finding"这条
-  const seg = (k) => ({ summary: k + ' 段小结', keyPoints: ['a', 'b', 'c'], sources: ['http://example.com/' + k], corrects: [] })
-  writeFileSync(join(dir, 'research.json'), JSON.stringify({
-    schema: 'research/1', findings: [], extracted: [],
-    stages: { reality: seg('reality'), env: seg('env') },
-  }, null, 2))
   const r = run('step', '--run', dir)
   assert.equal(r.status, 1)
   assert.match(r.stdout, /environment/)
@@ -90,14 +110,10 @@ test('⑦ decide stop → 后续轮次被跳过，直接进交付阶段', () => 
   const dir = makeRun({ research: 'high', maxRounds: 2, useCritic: true })
   mkdirSync(join(dir, 'stages'), { recursive: true })
   const done = (id, extra) => writeFileSync(join(dir, 'stages', id + '.json'), JSON.stringify(Object.assign({ stage: id, status: 'done' }, extra || {})))
-  // 段闸要 research.json.stages（high 档三段：现实 / 专业 / 环境）
-  const seg = (k) => ({ summary: k + ' 段小结', keyPoints: ['a', 'b', 'c'], sources: ['http://example.com/' + k], corrects: [] })
-  writeFileSync(join(dir, 'research.json'), JSON.stringify({
-    schema: 'research/1', findings: [], extracted: [],
-    stages: { reality: seg('reality'), domain: seg('domain'), env: seg('env') },
-  }, null, 2))
-  // 阶段 1 全部完成
-  for (const id of ['1.1-preflight', '1.2-translate1', '1.3a-reality', '1.3b-domain', '1.3d-env', '1.6-gate', '1.7-absorb', '1.8-translate2', '1.9-confirm', '1.10-translate3']) done(id)
+  // 五段调查（含 advisor）与段闸
+  markResearchDone(dir)
+  // 阶段 1 其余节点
+  for (const id of ['1.1-preflight', '1.2-translate1', '1.6-gate', '1.7-absorb', '1.8-translate2', '1.9-confirm', '1.10-translate3']) done(id)
   // 第 1 轮全部完成，且决定不再来一轮
   for (const id of ['2.1-plan-r1', '2.2-exec-r1', '2.3-verify-r1', '2.4-critique-r1']) done(id)
   done('2.5-decide-r1', { action: 'stop' })
@@ -172,6 +188,8 @@ test('⑮ 用户评审节点：step 返回 11（等人），没意见文件不�
   const dir = makeRun({ research: 'low', maxRounds: 1, useCritic: true, userReview: true })
   mkdirSync(join(dir, 'stages'), { recursive: true })
   const done = (id) => writeFileSync(join(dir, 'stages', id + '.json'), JSON.stringify({ stage: id, status: 'done', by: 'pipeline' }))
+  // 五段调查（含 advisor）与段闸：新版不再按档位跳段，先全标完成再推进后面
+  markResearchDone(dir)
   for (const id of ['1.1-preflight', '1.2-translate1', '1.6-gate', '1.7-absorb', '1.8-translate2', '1.9-confirm', '1.10-translate3', '2.1-plan-r1', '2.2-exec-r1', '2.3-verify-r1', '2.4-critique-r1']) done(id)
   const r = run('step', '--run', dir)
   assert.equal(r.status, 11, r.stdout)
@@ -194,6 +212,8 @@ test('⑱ decide=stop 时 2.6/2.7 一并跳过', () => {
   const dir = makeRun({ research: 'low', maxRounds: 1 })
   mkdirSync(join(dir, 'stages'), { recursive: true })
   const done = (id, extra) => writeFileSync(join(dir, 'stages', id + '.json'), JSON.stringify(Object.assign({ stage: id, status: 'done', by: 'pipeline' }, extra || {})))
+  // 五段调查（含 advisor）与段闸：新版不再按档位跳段，先全标完成再推进后面
+  markResearchDone(dir)
   for (const id of ['1.1-preflight', '1.2-translate1', '1.6-gate', '1.7-absorb', '1.8-translate2', '1.9-confirm', '1.10-translate3', '2.1-plan-r1', '2.2-exec-r1', '2.3-verify-r1']) done(id)
   done('2.5-decide-r1', { action: 'stop' })
   const r = run('status', '--run', dir)
@@ -205,6 +225,8 @@ test('⑲ decide=next 但没给 nextRoundOrders → 卡住', () => {
   const dir = makeRun({ research: 'low', maxRounds: 1 })
   mkdirSync(join(dir, 'stages'), { recursive: true })
   const done = (id) => writeFileSync(join(dir, 'stages', id + '.json'), JSON.stringify({ stage: id, status: 'done', by: 'pipeline' }))
+  // 五段调查（含 advisor）与段闸：新版不再按档位跳段，先全标完成再推进后面
+  markResearchDone(dir)
   for (const id of ['1.1-preflight', '1.2-translate1', '1.6-gate', '1.7-absorb', '1.8-translate2', '1.9-confirm', '1.10-translate3', '2.1-plan-r1', '2.2-exec-r1', '2.3-verify-r1']) done(id)
   writeFileSync(join(dir, 'decide.json'), JSON.stringify({ action: 'next', why: 'x' }))
   mkdirSync(join(dir, 'forms'), { recursive: true })
@@ -221,6 +243,8 @@ test('⑳ 补调研缺 supplement 文件 → 2.6 卡住', () => {
   const dir = makeRun({ research: 'low', maxRounds: 1 })
   mkdirSync(join(dir, 'stages'), { recursive: true })
   const done = (id, extra) => writeFileSync(join(dir, 'stages', id + '.json'), JSON.stringify(Object.assign({ stage: id, status: 'done', by: 'pipeline' }, extra || {})))
+  // 五段调查（含 advisor）与段闸：新版不再按档位跳段，先全标完成再推进后面
+  markResearchDone(dir)
   for (const id of ['1.1-preflight', '1.2-translate1', '1.6-gate', '1.7-absorb', '1.8-translate2', '1.9-confirm', '1.10-translate3', '2.1-plan-r1', '2.2-exec-r1', '2.3-verify-r1']) done(id)
   done('2.5-decide-r1', { action: 'next' })
   const r = run('done', '--run', dir, '--stage', '2.6-knowledge-r1')

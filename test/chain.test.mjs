@@ -29,14 +29,18 @@ function mkRunTo16() {
     ],
     extracted: [{ what: 'mean', value: 0.3, min: 0.2, max: 0.4 }],
   }))
-  // mid 档只下发 1.3a-reality 与 1.3d-env；段闸还核 research.json.stages.<key>
+  // 五段调查永远全跑（2026-12-16 起不再按档位筛段）：段闸核 research.json.stages.<key>，五段都要写齐；
+  // 1.3e-advisor 是 program 节点，会真的去调豆包，所以这里必须先标完成，否则测试会卡在网络上。
   const seg = (k) => ({ summary: k, keyPoints: ['a', 'b', 'c'], sources: ['http://example.com/' + k], corrects: [] })
   const rj = JSON.parse(readFileSync(join(dir, 'research.json'), 'utf8'))
-  rj.stages = { reality: seg('reality'), env: seg('env') }
-  writeFileSync(join(dir, 'research.json'), JSON.stringify(rj))
-  for (const id of ['1.1-preflight', '1.2-translate1', '1.3a-reality', '1.3d-env']) {
-    writeFileSync(join(dir, 'stages', id + '.json'), JSON.stringify({ stage: id, status: 'done', code: '001' }))
+  rj.stages = {
+    reality: seg('reality'), domain: seg('domain'), frontier: seg('frontier'), env: seg('env'), advisor: seg('advisor'),
   }
+  writeFileSync(join(dir, 'research.json'), JSON.stringify(rj))
+  const done = (id) => writeFileSync(join(dir, 'stages', id + '.json'), JSON.stringify({ stage: id, status: 'done', code: '001' }))
+  done('1.1-preflight')
+  done('1.2-translate1')
+  for (const id of ['1.3a-reality', '1.3b-domain', '1.3c-frontier', '1.3d-env', '1.3e-advisor']) { done(id); done(id + '-gate') }
   return dir
 }
 

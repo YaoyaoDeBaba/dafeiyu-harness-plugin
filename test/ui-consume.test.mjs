@@ -32,7 +32,8 @@ const markDone = (dir, ids) => {
   if (!existsSync(rp)) {
     writeFileSync(rp, JSON.stringify({
       schema: 'research/1', findings: [], extracted: [],
-      stages: { reality: seg('reality'), domain: seg('domain'), frontier: seg('frontier'), env: seg('env') },
+      // 1.3e-advisor 是 program 节点、会真的去调豆包，测试里必须把它标完成，否则会卡在端口探测上
+      stages: { reality: seg('reality'), domain: seg('domain'), frontier: seg('frontier'), env: seg('env'), advisor: seg('advisor') },
     }, null, 2))
   }
 }
@@ -62,7 +63,7 @@ function fillForm(dir, stageId) {
 
 test('① 面板填的意向答案会并入 intent.confirm.json', () => {
   const dir = runFixture()
-  markDone(dir, ['1.1-preflight', '1.2-translate1', '1.3a-reality', '1.3b-domain', '1.3c-frontier', '1.3d-env', '1.6-gate', '1.7-absorb', '1.8-translate2'])
+  markDone(dir, ['1.1-preflight', '1.2-translate1', '1.3a-reality', '1.3b-domain', '1.3c-frontier', '1.3d-env', '1.3e-advisor', '1.3e-advisor-gate', '1.6-gate', '1.7-absorb', '1.8-translate2'])
   writeFileSync(join(dir, 'intent.confirm.json'), JSON.stringify({
     questions: [{ id: 'Q1', question: '选哪个？', options: ['A', 'B'], recommend: 'A', why: '因为' }],
     autoConfirmed: [],
@@ -86,7 +87,7 @@ test('① 面板填的意向答案会并入 intent.confirm.json', () => {
 
 test('② 面板发的吐槽会并入 user-review.json', () => {
   const dir = runFixture()
-  markDone(dir, ['1.1-preflight', '1.2-translate1', '1.3a-reality', '1.3b-domain', '1.3c-frontier', '1.3d-env', '1.6-gate', '1.7-absorb', '1.8-translate2', '1.9-confirm', '1.10-translate3', '2.1-plan-r1', '2.2-exec-r1', '2.3-verify-r1', '2.4-critique-r1'])
+  markDone(dir, ['1.1-preflight', '1.2-translate1', '1.3a-reality', '1.3b-domain', '1.3c-frontier', '1.3d-env', '1.3e-advisor', '1.3e-advisor-gate', '1.6-gate', '1.7-absorb', '1.8-translate2', '1.9-confirm', '1.10-translate3', '2.1-plan-r1', '2.2-exec-r1', '2.3-verify-r1', '2.4-critique-r1'])
   writeFileSync(join(dir, 'user-review.json'), JSON.stringify({ by: '用户', shot: 'shots/x.png', verdict: 'withheld', comments: [{ point: '原有意见', severity: 'info', evidence: 'e1' }] }))
   const now = new Date().toISOString()
   writeFileSync(join(dir, 'user-interrupt.jsonl'),
@@ -104,7 +105,7 @@ test('② 面板发的吐槽会并入 user-review.json', () => {
 
 test('③ 重复交活不会把同一条吐槽并两次', () => {
   const dir = runFixture()
-  markDone(dir, ['1.1-preflight', '1.2-translate1', '1.3a-reality', '1.3b-domain', '1.3c-frontier', '1.3d-env', '1.6-gate', '1.7-absorb', '1.8-translate2', '1.9-confirm', '1.10-translate3', '2.1-plan-r1', '2.2-exec-r1', '2.3-verify-r1', '2.4-critique-r1'])
+  markDone(dir, ['1.1-preflight', '1.2-translate1', '1.3a-reality', '1.3b-domain', '1.3c-frontier', '1.3d-env', '1.3e-advisor', '1.3e-advisor-gate', '1.6-gate', '1.7-absorb', '1.8-translate2', '1.9-confirm', '1.10-translate3', '2.1-plan-r1', '2.2-exec-r1', '2.3-verify-r1', '2.4-critique-r1'])
   writeFileSync(join(dir, 'user-review.json'), JSON.stringify({ by: '用户', shot: 'x.png', verdict: 'withheld', comments: [] }))
   const now = new Date().toISOString()
   writeFileSync(join(dir, 'user-interrupt.jsonl'), JSON.stringify({ at: now, stage: '2.2-exec-r1', text: '同一条', severity: 'comment', expired: false }) + '\n')

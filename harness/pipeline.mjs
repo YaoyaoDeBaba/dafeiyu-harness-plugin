@@ -532,7 +532,13 @@ export const checks = {
      * 顺序：① 显式 DSH_WEB_PORT ② 从 127.0.0.1 的监听表里探（问 /vision/web/status 认领）。
      * 探不到就明确报错——这一段的整个价值就是真的把方案拿回来，静默跳过等于没做。
      */
-    const port = process.env.DSH_WEB_PORT || this.discoverWebPort()
+    /*
+     * 这里**不能写 this**（2026-12-16 修）：program.mjs 的调用是 `fn(dir, node)`，
+     * check 函数被从 checks 对象上拆下来单独调，`this` 是 undefined ——
+     * 写成 this.discoverWebPort() 会在真跑到顾问段时 `TypeError: Cannot read properties of undefined`，
+     * 整条 pipeline 直接退出 1。用模块级常量 `checks` 显式引用，不依赖调用方怎么调。
+     */
+    const port = process.env.DSH_WEB_PORT || checks.discoverWebPort()
     if (port === '') {
       return ['顾问段要调本机 DSH 的 /vision/web/ask，但找不到 DSH Web 端口：确认 DSH 桌面正在运行，或显式设 DSH_WEB_PORT']
     }
@@ -547,7 +553,7 @@ export const checks = {
       return ['顾问段调用失败（exit ' + res.status + '）：' + (why || '无输出')]
     }
     // 脚本跑完了还要核形状（与被替换掉的 worker 段同一套规矩）
-    return this.researchStage(dir, { ...node, stageKey: key, id: '1.3e-advisor' })
+    return checks.researchStage(dir, { ...node, stageKey: key, id: '1.3e-advisor' })
   },
 
   researchStage(dir, node) {
@@ -1266,7 +1272,6 @@ export const checks = {
 const pushIf = (arr, cond, node) => { if (cond) arr.push(node) }
 
 export function phase1Nodes(budget) {
-  const t = TIER[budget.research] ?? 2
   const n = []
   // code = 这个节点在信号字典里的任务码（2026-11-19 M2）。信号文件带上它，
   // 下游据此知道"上游交付时认为下一步该干什么"，也让坏码（不在字典里）能被当场挡住。
@@ -1299,22 +1304,24 @@ export function phase1Nodes(budget) {
   //
   // 每段一张票，段后夹一个程序闸，闸核 research.json.stages.<key> 交够没有
   // （summary / keyPoints≥3 / sources≥1 / corrects[]），不够就停在原地 —— 下一段不许开工。
-  // tier 只决定"这一段跑不跑"，不改变顺序。
+  // **五段永远全跑**（2026-12-16 用户拍板）：早先按 budget.research 的档位筛掉低优先级的段
+  // （tier 3 的 frontier 只有 max 档才跑），结果 high 档静默少跑一段，用户以为坏了。
+  // 现在不筛了 —— 档位只影响 research.json 的验收严格度（见 checks.researchTier），
+  // 不再决定哪一段跑不跑。
   const RESEARCH_STAGES = [
-    { key: 'reality', id: '1.3a-reality', code: '112', tier: 1 },
-    { key: 'domain', id: '1.3b-domain', code: '110', tier: 2 },
-    { key: 'frontier', id: '1.3c-frontier', code: '113', tier: 3 },
-    { key: 'env', id: '1.3d-env', code: '111', tier: 1 },
+    { key: 'reality', id: '1.3a-reality', code: '112' },
+    { key: 'domain', id: '1.3b-domain', code: '110' },
+    { key: 'frontier', id: '1.3c-frontier', code: '113' },
+    { key: 'env', id: '1.3d-env', code: '111' },
     // 豆包顾问（2026-12-16）：tier 1 —— 只要开机就跑，因为它是「动手前唯一一次横向综合」。
     //
     // **kind 是 program 不是 worker**（用户 2026-12-16 拍板方案 B）：
     // 前四段派子代理去查，但这一段不让 agent 调豆包 —— 用户实测它不会调提示词、
     // 服从性也低（会擅自阉割方案）。改由程序直接跑 `harness/advisor.mjs`：
     // 提问模板写死在程序里，豆包原话原样写进 stages.advisor.rawText。
-    { key: 'advisor', id: '1.3e-advisor', code: '114', tier: 1, program: 'advisor' },
+    { key: 'advisor', id: '1.3e-advisor', code: '114', program: 'advisor' },
   ]
   for (const st of RESEARCH_STAGES) {
-    if (t < st.tier) continue
     if (st.program === 'advisor') {
       // 程序节点：没有票、不派子代理；跑完自己把结果写进 research.json。
       n.push({

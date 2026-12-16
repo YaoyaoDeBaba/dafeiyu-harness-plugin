@@ -55,7 +55,8 @@ test('没写需求 → 等需求', async () => {
 
 test('当前站是 1.9 → 等回复', async () => {
   const done = {}
-  for (const id of ['1.1-preflight', '1.2-translate1', '1.3a-reality', '1.3b-domain', '1.3c-frontier', '1.3d-env', '1.6-gate', '1.7-absorb', '1.8-translate2']) done[id] = 'done'
+  // 五段调查永远全跑，1.3e-advisor 也得标完成（它是 program 节点，缺信号会让当前站停在它上面）
+  for (const id of ['1.1-preflight', '1.2-translate1', '1.3a-reality', '1.3b-domain', '1.3c-frontier', '1.3d-env', '1.3e-advisor', '1.6-gate', '1.7-absorb', '1.8-translate2']) done[id] = 'done'
   makeRun('r-reply', { stages: done })
   const s = await boot(join(runsRoot, 'r-reply'))
   try {
@@ -65,7 +66,7 @@ test('当前站是 1.9 → 等回复', async () => {
 })
 
 test('主 Agent 正在做（有 active.json）→ 来吐槽；全部 done → 已结束', async () => {
-  const done = { '1.1-preflight': 'done', '1.2-translate1': 'done', '1.3a-reality': 'done', '1.3b-domain': 'done', '1.3c-frontier': 'done', '1.6-gate': 'done', '1.7-absorb': 'done', '1.8-translate2': 'done', '1.9-confirm': 'done', '1.10-translate3': 'done' }
+  const done = { '1.1-preflight': 'done', '1.2-translate1': 'done', '1.3a-reality': 'done', '1.3b-domain': 'done', '1.3c-frontier': 'done', '1.3d-env': 'done', '1.3e-advisor': 'done', '1.6-gate': 'done', '1.7-absorb': 'done', '1.8-translate2': 'done', '1.9-confirm': 'done', '1.10-translate3': 'done' }
   makeRun('r-vent', { stages: done, activeStage: '2.1-plan-r1' })
   const dir = join(runsRoot, 'r-vent')
   const s1 = await boot(dir)
