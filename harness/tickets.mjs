@@ -45,7 +45,8 @@ const doneLine = (dir, id) => [
 ].join('\\n')
 
 /**
- * 2026-12-17 用户要求：现实知识（1.3a）与前沿知识（1.3c）两段必须「优先使用肥鱼搜索（GitHub / OpenAlex）」。
+ * 2026-12-17 用户要求：**仅前沿知识（1.3c）**优先使用肥鱼搜索（GitHub / OpenAlex）；
+ * 现实知识（1.3a）不包括在内——它含产品知识，不适合限定 GitHub / OpenAlex。
  *
  * 为什么写进票面：这两段的执行员是 worker，不读技能目录也能照着票做；
  * 肥鱼搜索（dafeiyu 插件）带的是用户在「肥鱼搜索」里配好的 GitHub token / OpenAlex key，
@@ -75,7 +76,7 @@ const PHASE1 = {
     '你是**调查员①：现实知识**。只回答一件事：用户嘴里的这个词，现实里长什么样、最好的样板是什么。',
     '读 ' + j(dir, 'requirement.md') + ' 与 ' + j(dir, 'intent.draft1.json') + ' 的 openQuestions。',
     '参考帧在 ' + j(dir, 'refs') + '，已量好的特征在 ' + j(dir, 'research.json') + ' 的 extracted[]。',
-    ...fishSearchDiscipline(),
+    // 2026-12-17 用户撤回：现实知识包括产品知识，不适合限定 GitHub / OpenAlex 搜索，不注入肥鱼搜索纪律。
     '交活：在 ' + j(dir, 'research.json') + ' 写 stages.reality = { summary, keyPoints[], sources[], corrects[] }。',
     'keyPoints 每条都要能被下一段直接翻成参数或判据（带量级/部位/时序）；翻不成落地形式的别写进来。',
     'corrects 这一段写 []（你是第一段，没人可纠）；sources 至少 1 条（URL 或图片路径）。',
