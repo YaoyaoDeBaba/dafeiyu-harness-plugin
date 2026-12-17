@@ -1,4 +1,4 @@
-// harness/probe-web-port.mjs —— 找本机 DSH Web 端口（顾问段要用它调 /vision/web/ask）
+// harness/probe-web-port.mjs —— 找本机 DSH Web 端口（顾问段要用它调 /websearch/web/ask）
 //
 // 为什么单独一个文件：塞进 `node -e` 的字符串要经过 pipeline.mjs 的模板、spawnSync 的参数两层转义，
 // 实际跑的时候引号全乱了（2026-12-16 现场：探测恒返回空）。落成文件就没有转义问题。
@@ -8,7 +8,7 @@
 import http from 'node:http'
 import { execFileSync } from 'node:child_process'
 
-const PATH = '/api/dsh-remote-dafeiyu/vision/web/status'
+const PATH = '/api/dsh-remote-dafeiyu/websearch/web/status'
 /*
  * 单端口超时 20 秒（2026-12-16 现场改）。
  *

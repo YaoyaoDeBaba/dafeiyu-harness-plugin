@@ -508,7 +508,7 @@ export const checks = {
    *   其他非0  豆包调用挂了（没登录/超时/网络）—— 原样把 stderr 带出来，别只说「失败了」
    */
   /**
-   * 探本机 DSH Web 端口：对每个 127.0.0.1 监听端口问一次 /vision/web/status，认领它的就是 DSH。
+   * 探本机 DSH Web 端口：对每个 127.0.0.1 监听端口问一次 /websearch/web/status，认领它的就是 DSH。
    * 用同步 HTTP（spawnSync + node -e）避免把整个 pipeline 改成异步。
    */
   discoverWebPort() {
@@ -547,7 +547,7 @@ export const checks = {
     const script = fileURLToPath(new URL('./advisor.mjs', import.meta.url))
     /*
      * 端口发现（2026-12-16）：DSH Web 每次启动换端口，所以不能写死、也不方便让用户每次设环境变量。
-     * 顺序：① 显式 DSH_WEB_PORT ② 从 127.0.0.1 的监听表里探（问 /vision/web/status 认领）。
+     * 顺序：① 显式 DSH_WEB_PORT ② 从 127.0.0.1 的监听表里探（问 /websearch/web/status 认领）。
      * 探不到就明确报错——这一段的整个价值就是真的把方案拿回来，静默跳过等于没做。
      */
     /*
@@ -558,7 +558,7 @@ export const checks = {
      */
     const port = process.env.DSH_WEB_PORT || checks.discoverWebPort()
     if (port === '') {
-      return ['顾问段要调本机 DSH 的 /vision/web/ask，但找不到 DSH Web 端口：确认 DSH 桌面正在运行，或显式设 DSH_WEB_PORT']
+      return ['顾问段要调本机 DSH 的 /websearch/web/ask，但找不到 DSH Web 端口：确认 DSH 桌面正在运行，或显式设 DSH_WEB_PORT']
     }
     const res = spawnSync(process.execPath, [script, '--run', dir, '--port', String(port)], {
       encoding: 'utf8', timeout: 300_000,

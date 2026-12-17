@@ -124,10 +124,10 @@ async function main() {
   // 调本机 DSH 那条路由（豆包跑在插件那边，selfloop 够不着浏览器）
   const port = argOf(argv, 'port', process.env.DSH_WEB_PORT || '')
   if (!port) {
-    console.error('缺 --port <DSH Web 端口>（或设 DSH_WEB_PORT）—— 顾问段要调本机的 /vision/web/ask')
+    console.error('缺 --port <DSH Web 端口>（或设 DSH_WEB_PORT）—— 顾问段要调本机的 /websearch/web/ask')
     process.exit(1)
   }
-  const url = 'http://127.0.0.1:' + port + '/api/dsh-remote-dafeiyu/vision/web/ask'
+  const url = 'http://127.0.0.1:' + port + '/api/dsh-remote-dafeiyu/websearch/web/ask'
   const controller = new AbortController()
   const killer = setTimeout(() => controller.abort(), timeoutMs + 30_000)
   let answer
