@@ -74,23 +74,49 @@ function checkUpstream(stages) {
   return missing
 }
 
-/** 把 steps 从顾问的方案里抽出来（行首 1. 2. 3. / 一、二、/ 第X步： / 步骤N： / markdown 标题都认）。 */
-function extractSteps(text) {
-  const lines = String(text || '').split(/\r?\n/)
-  const steps = []
-  for (const raw of lines) {
-    const line = raw.trim()
-    if (line === '') continue
-    // 去掉 markdown 前缀（# / ** / - / >）再识别编号：Gemini 习惯用「第一步：…」而不是「1. …」
+/**
+ * 把 steps 从顾问的方案里抽出来。
+ *
+ * 2026-12-17 扩（v4 现场）：Gemini 有时整篇用「短标签：正文」的段落列行动项（一个编号都没有），
+ * 旧的「只认 1./一、/第X步」提取只抽到 2 个章节标题 → 闸 steps≥3 误杀。现在三档：
+ *   A 编号式：`1. …` `一、…` `第一步：…` `步骤2：…`（含 markdown 前缀 # / ** / -）——抽到 ≥3 条就只认它；
+ *   B 短标签式：`锁定文件改动边界：继续保持…`（标签 2~24 字、不含标点/点号；正文 ≥12 字），少于 3 条时补用；
+ *   C 段落兜底：A+B 仍不足 3 条时，取正文段落（≥20 字、非表格行）补够。
+ * 细节小节标签（改哪个文件 / 用什么库 / 关键参数…）不当步骤；表格行与图片 caption 行不做 B 档。
+ */
+export function extractSteps(text) {
+  const lines = String(text || '').split(/\r?\n/).map((raw) => raw.trim()).filter(Boolean)
+  const numbered = []
+  const labeled = []
+  const DETAIL_LABEL = /^(?:改哪(?:个|些)文件|用什么(?:库|工具)|关键参数|参数|注意|备注|代价|风险|验证|怎么改|为什么|说明|格式|示例)$/
+  for (const line of lines) {
+    // 去掉 markdown 前缀（# / ** / - / >）再识别编号：Gemini 习惯用「第一步：…」或「1. …」
     const cleaned = line.replace(/^[\s#>*\-]+/, '').replace(/\*\*/g, '').trim()
-    // 只认「有序编号 + 有实质内容」，且必须像一步操作（含动词或文件/参数线索）
     const m = cleaned.match(/^(?:\d{1,2}[.、)）]|[（(]\d{1,2}[)）]|第[一二三四五六七八九十0-9]{1,3}步\s*[:：、.．]?|[一二三四五六七八九十]{1,2}[、.)）]|步骤\s*\d+\s*[:：]?)\s*(.+)$/)
-    if (!m) continue
-    const body = m[1].trim()
-    if (body.length < 8) continue
-    steps.push(body)
+    if (m) {
+      const body = m[1].trim()
+      if (body.length >= 8) numbered.push(body)
+      continue
+    }
+    if (/\t/.test(line)) continue                       // 表格行不是步骤
+    const lm = cleaned.match(/^([^：:，。；;！？!?,.、]{2,24})[：:]\s*(.+)$/)
+    if (!lm) continue
+    const label = lm[1].trim()
+    const body = lm[2].trim()
+    if (label === '' || DETAIL_LABEL.test(label)) continue
+    if (/来源|参考图|图片|版权|作者/.test(label)) continue    // 图片说明/caption 行（「…参考. 来源：…」）
+    if (body.length < 12) continue
+    labeled.push(label + '：' + body)
   }
-  return steps
+  if (numbered.length >= 3) return numbered
+  const out = [...numbered]
+  const seen = new Set(out)
+  for (const s of labeled) { if (!seen.has(s)) { seen.add(s); out.push(s) } }
+  if (out.length >= 3) return out
+  // C 档：段落兜底（正文段落 ≥20 字、非表格行），补到至少 3 条 —— 内容完整就不该被版式误杀
+  const paras = String(text || '').split(/\n\s*\n/).map((p) => p.replace(/\s+/g, ' ').trim()).filter((p) => p.length >= 20 && !/\t/.test(p))
+  for (const p of paras) { if (out.length >= 3) break; if (!seen.has(p)) { seen.add(p); out.push(p) } }
+  return out
 }
 
 async function main() {
@@ -194,7 +220,19 @@ async function main() {
   if (answer.truncated === true) console.log('注意：' + siteLabel + '回答被截断了（timeout 到了）；要完整方案就把 --timeout 调大')
 }
 
-main().catch((e) => {
-  console.error('[advisor] ' + ((e && e.message) || String(e)))
-  process.exit(1)
-})
+/** 被 import（判据要测 extractSteps）时不许跑入口；只有直接当脚本跑才执行。 */
+function isMainModule() {
+  try {
+    if (!process.argv[1]) return false
+    return resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+  } catch {
+    return false
+  }
+}
+
+if (isMainModule()) {
+  main().catch((e) => {
+    console.error('[advisor] ' + ((e && e.message) || String(e)))
+    process.exit(1)
+  })
+}
