@@ -2600,7 +2600,18 @@ if (isMainModule()) {
       // 谁调 step/done，谁的 DSH_SESSION_ID 就落进指针；拿不到就留空（老指针/命令行手工跑），
       // 界面侧对空值走「本会话开了闭环才显示」的兜底。
       const sessionId = typeof process.env.DSH_SESSION_ID === 'string' ? process.env.DSH_SESSION_ID : ''
-      writeFileSync(join(stateDir, 'active-run.json'), JSON.stringify({ runDir: dir, at: new Date().toISOString(), cmd, sessionId }, null, 2), 'utf8')
+      const entry = { runDir: dir, at: new Date().toISOString(), cmd, sessionId }
+      // 2026-12-17 多会话并发燃烧：单指针 active-run.json 会被另一个会话的 step/done 覆盖 → 悬浮窗时有时无。
+      // 现在按会话各写一份 active-runs/<sessionId>.json（各写各的，不会互相覆盖）；老的单指针照旧写，兼容旧读取方。
+      writeFileSync(join(stateDir, 'active-run.json'), JSON.stringify(entry, null, 2), 'utf8')
+      if (sessionId !== '') {
+        try {
+          const perDir = join(stateDir, 'active-runs')
+          mkdirSync(perDir, { recursive: true })
+          const key = sessionId.replace(/[^A-Za-z0-9._-]/g, '_')
+          writeFileSync(join(perDir, key + '.json'), JSON.stringify(entry, null, 2), 'utf8')
+        } catch { /* 按会话指针失败不影响流程：插件侧还有老指针兜底 */ }
+      }
     }
   } catch { /* 只读文件系统也能照常跑流程 */ }
   if (cmd === 'status') { status(dir); process.exit(0) }
