@@ -68,13 +68,34 @@ const USER_INPUT = {
 
 /** 这个节点是否属于「等用户拍板」那一类（给 UI 门控用：确认卡片只在它还开着时渲染） */
 export function isUserInputNode(nodeId) {
-  return Boolean(userInputSpecOf(nodeId))
+  const s = String(nodeId || '')
+  return Boolean(USER_INPUT[s] || USER_INPUT[formKey(s)])
 }
 
-/** 节点 id（带不带轮次后缀都行）→ 用户输入声明 */
+/**
+ * 节点 id（带不带轮次后缀都行）→ 用户输入声明。
+ * 2026-12-17：每轮结束的「是否进入下一轮」确认也走同一套等用户输入的机制 ——
+ * 判据不达标时，主 Agent 写 next-round.question-rN.json，程序停在等待用户，用户答完写
+ * next-round.answers-rN.json 后程序自动交活并推进（文件按轮次分开，不串轮）。
+ */
 function userInputSpecOf(nodeId) {
   const s = String(nodeId || '')
-  return USER_INPUT[s] || USER_INPUT[formKey(s)] || null
+  if (USER_INPUT[s]) return USER_INPUT[s]
+  if (USER_INPUT[formKey(s)]) return USER_INPUT[formKey(s)]
+  const m = s.match(/^2\.5-decide-r(\d+)$/)
+  if (m) {
+    return {
+      answers: 'next-round.answers-r' + m[1] + '.json',
+      mergeInto: 'next-round.question-r' + m[1] + '.json',
+      label: '下一轮确认',
+    }
+  }
+  return null
+}
+
+/** 这个节点是不是「判据不达标 → 问用户是否下一轮」的确认节点（2.5-decide-rN）。 */
+function isNextRoundAsk(nodeId) {
+  return /^2\.5-decide-r\d+$/.test(String(nodeId || ''))
 }
 
 /**
@@ -303,6 +324,74 @@ export function unconsumedInterrupts(dir, decide) {
   if (!d) return list
   const hay = stringsOf(d, [])
   return list.filter((rec) => !hay.some((s) => sameComplaint(s, rec.text)))
+}
+
+/**
+ * 2026-12-17 用户拍板：**判据不达标 → 询问用户是否进入下一轮**，不再看预算上限。
+ *
+ * 判据达标与否由程序从磁盘产物里算（不靠 decide.why 的嘴说）：
+ *   - verify.measured[cid].pass（自动量测的判据）
+ *   - verify.manualEvidence[cid].pass（人工判据的逐条签认）；只有 manualSignoff 没写 pass 的按签字算过
+ *   - review.vsCriteria[cid].pass（观察员评审）
+ * 返回 { total, evaluated, unmet[], unknown[], allMet }；evaluated=0 表示这个 run 没有逐条判定数据（老夹具/新单），
+ * 闸对这种情况保持老口径，不额外拦。
+ */
+export function criteriaVerdict(dir) {
+  const it = readJson(j(dir, 'intent.json')) || {}
+  const criteria = Array.isArray(it.criteria) ? it.criteria : []
+  const list = criteria.filter((c) => c && String(c.id || '').trim() !== '')
+  if (list.length === 0) return { total: 0, evaluated: 0, unmet: [], unknown: [], allMet: false }
+  const v = readJson(j(dir, 'verify.json')) || {}
+  const measured = v.measured && typeof v.measured === 'object' ? v.measured : {}
+  const manual = v.manualEvidence && typeof v.manualEvidence === 'object' ? v.manualEvidence : {}
+  const signoff = new Set((Array.isArray(v.manualSignoff) ? v.manualSignoff : []).map((x) => String(x)))
+  const review = readJson(j(dir, 'review.json')) || {}
+  const vs = Array.isArray(review.vsCriteria) ? review.vsCriteria : []
+  const unmet = []
+  const unknown = []
+  let evaluated = 0
+  for (const c of list) {
+    const id = String(c.id).trim()
+    let pass
+    const m = measured[id]
+    if (m && typeof m === 'object' && typeof m.pass === 'boolean') pass = m.pass === true
+    else if (manual[id] && typeof manual[id] === 'object' && typeof manual[id].pass === 'boolean') pass = manual[id].pass === true
+    else if (c.manual === true && signoff.has(id)) pass = true
+    else {
+      const rv = vs.find((x) => x && String(x.id) === id)
+      if (rv && typeof rv.pass === 'boolean') pass = rv.pass === true
+    }
+    if (pass === undefined) unknown.push(id)
+    else {
+      evaluated += 1
+      if (!pass) unmet.push(id)
+    }
+  }
+  return { total: list.length, evaluated, unmet, unknown, allMet: list.length > 0 && unmet.length === 0 && unknown.length === 0 }
+}
+
+/** 轮次硬上限（防失控的参数上限；**不是预算上限**，不参与「要不要下一轮」的判断）。 */
+export const HARD_MAX_ROUNDS = 50
+
+/**
+ * 2026-12-17：轮次不再受 budget.maxRounds 封顶。
+ * 规划轮数 = max(budget.maxRounds（兼容旧口径的起始排程）, 1 + 已判定 next 的连续轮数)。
+ * 某一轮 2.5-decide-rN 写了 action=next → 自动多排一轮（rN+1）的节点；写 stop 就停。
+ */
+function plannedRounds(dir, budget) {
+  const base = Math.max(1, Number(budget && budget.maxRounds) || 1)
+  let rounds = base
+  for (let r = 1; r <= HARD_MAX_ROUNDS; r += 1) {
+    const sig = readJson(j(dir, STAGE_DIR, '2.5-decide-r' + r + '.json'))
+    let action = sig && typeof sig.action === 'string' ? sig.action : ''
+    if (action === '') {
+      const arc = readJson(j(dir, 'rounds', 'r' + r, 'decide.json')) || readJson(j(dir, 'decide.json'))
+      if (arc && Number(arc.round) === r && typeof arc.action === 'string') action = arc.action
+    }
+    if (action === 'next') { rounds = Math.max(rounds, r + 1); continue }
+    break
+  }
+  return Math.min(rounds, HARD_MAX_ROUNDS)
 }
 
 export const checks = {
@@ -1299,6 +1388,31 @@ export const checks = {
     if (d.action === 'next' && (!Array.isArray(d.nextRoundOrders) || d.nextRoundOrders.length === 0)) {
       out.push('决定 next 却没给 nextRoundOrders（下一轮打什么不说，等于空转）')
     }
+    /*
+     * 2026-12-17 用户拍板：**判据不达标 → 必须先询问用户是否进入下一轮**（不再看预算上限）。
+     * 有逐条判定数据（intent.criteria + verify.measured/manualEvidence 或 review.vsCriteria）才启用；
+     * 缺 intent/verify 的老夹具不额外拦（evaluated=0）。
+     */
+    const verdict = criteriaVerdict(dir)
+    if (verdict.evaluated > 0 && !verdict.allMet) {
+      const round = Number(d.round) || 1
+      const un = [...verdict.unmet, ...verdict.unknown]
+      if (d.askedUser !== true) {
+        out.push('判据未全部达标（' + un.join('、') + '）：必须先询问用户是否进入下一轮 ——'
+          + '写 next-round.question-r' + round + '.json（questions:[{id,question,options,recommend,why}]），'
+          + '等用户回答（next-round.answers-r' + round + '.json），再按用户选择写 decide.json（带 askedUser:true）；不许看预算自己决定 stop/next')
+      } else {
+        const ans = readJson(j(dir, 'next-round.answers-r' + round + '.json'))
+        const first = ans && Array.isArray(ans.answers) ? ans.answers.find((x) => x && String(x.chosen || '').trim() !== '') : null
+        const chosen = first ? String(first.chosen) : ''
+        const userChoice = /下一轮|继续|next/i.test(chosen) ? 'next' : (/停|交付|stop/i.test(chosen) ? 'stop' : '')
+        if (userChoice === '') {
+          out.push('标了 askedUser:true 但没有本轮用户回答（缺 next-round.answers-r' + round + '.json 或 chosen 为空）：问用户必须真拿到回答')
+        } else if (userChoice !== d.action) {
+          out.push('decide.action（' + d.action + '）与用户的选择「' + chosen + '」不一致：要按用户选的写')
+        }
+      }
+    }
     // 吐槽必须有去处：jsonl 里有一条就要求它在 decide.json 里出现（gapsForNextRound / nextRoundOrders / 任何字段都算）
     const pending = unconsumedInterrupts(dir, d)
     if (pending.length) {
@@ -1518,7 +1632,9 @@ function withGates(nodes) {
 export function allNodes(dir) {
   const budget = getBudget(dir)
   const nodes = phase1Nodes(budget)
-  for (let r = 1; r <= budget.maxRounds; r += 1) nodes.push(...roundNodes(r, budget))
+  // 2026-12-17：轮次不再受 budget.maxRounds 封顶 —— decide=next 就自动多排一轮（plannedRounds）
+  const totalRounds = plannedRounds(dir, budget)
+  for (let r = 1; r <= totalRounds; r += 1) nodes.push(...roundNodes(r, budget))
   nodes.push(...phase3Nodes())
   const withTitles = withGates(nodes).map((n) => {
     const e = (signals.codes || {})[n.code] || {}
@@ -2134,6 +2250,10 @@ function step(dir) {
       } else if (ui.present) {
         console.log('等待用户：' + node.id + '（' + uiSpec.answers + ' 还差 ' + ui.missing.length + ' 题：' + ui.missing.join('、') + '）')
         console.log('  每题都要有 chosen；齐了程序会自动交活并继续。票：' + p)
+        if (isNextRoundAsk(node.id)) {
+          console.log('  [下一轮确认] 判据不达标 → 必须问用户是否进入下一轮：用户回答后把 next-round.answers-rN.json 补全（id 对上、chosen 填选项原文、whoDecided:"user"），')
+          console.log('    并按用户选择写 decide.json（askedUser:true，action 与用户选择一致），再跑一次 step 自动交活继续。')
+        }
         return 11
       } else if (ui.asked) {
         // 2026-11-23 真机：agent 已经把问题写好（mergeInto 里有 questions），但用户还没答。
@@ -2141,6 +2261,10 @@ function step(dir) {
         // 而 agent 手动 done 又会被闸挡住 → 死循环。正确语义是「已经出题了，等用户」。
         console.log('等待用户：' + node.id + '（问题已出在 ' + uiSpec.mergeInto + '，等用户答题）')
         console.log('  用户答完（' + uiSpec.answers + '）程序会自动交活并继续；别手动 done（会被这道闸挡住）')
+        if (isNextRoundAsk(node.id)) {
+          console.log('  [下一轮确认] 把 ' + uiSpec.mergeInto + ' 里的问题原样告诉用户，停下来等回答；')
+          console.log('    用户答完写 next-round.answers-rN.json（id 对上、chosen 填选项原文、whoDecided:"user"）+ 按用户选择写 decide.json（askedUser:true），再跑 step。')
+        }
         return 11
       }
     }
@@ -2344,7 +2468,9 @@ function done(dir, stageId) {
   // 2026-11-23 真机：主 Agent 提前 done，13 分钟后用户才答题 —— 答案落在文件里、却没人消费，
   // 用户看到的现象是「我明明提交了，它又说我没回复」。这类节点该由 step 在答案齐了之后自动完成。
   {
-    const spec = userInputSpecOf(node.id)
+    // 只有注册在 USER_INPUT 里的「固定等用户」节点（1.9-confirm）才禁止手动 done；
+    // 2.5-decide-rN 不是固定等用户：判据全达标时直接 done，不达标时由 step 的 ui.asked 分支停在等待用户。
+    const spec = USER_INPUT[node.id] || USER_INPUT[formKey(node.id)] || null
     if (spec) {
       const ans = readJson(j(dir, spec.answers))
       const answers = (ans && Array.isArray(ans.answers)) ? ans.answers : []

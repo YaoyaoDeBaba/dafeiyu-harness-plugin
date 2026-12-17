@@ -213,9 +213,17 @@ const ROUND = {
     doneLine(dir, id)
   ].join('\n'),
   decide: (dir, r, id) => [
-    '你是**主Agent**。第 ' + r + ' 轮结束：判断要不要再来一轮，写 ' + j(dir, 'decide.json') + '。',
-    '依据三样：判据还差几条（review.json）、预算还剩几轮（budget.json）、改动是否还在收敛（前几轮 round 的 metrics）。',
-    '格式：{ round, action:"next"|"stop", why }。',
+    '你是**主Agent**。第 ' + r + ' 轮结束：对照 intent.json 的 criteria，逐条看 verify.json 里的结果（measured[cid].pass / manualEvidence[cid].pass，或 review.json 的 vsCriteria），判断判据齐没齐。',
+    '硬规矩（2026-12-17）：**判据全部达标 → 直接 stop（不用问用户）**；**有判据不达标（或没量）→ 必须停下问用户是否进入下一轮** —— 不再看预算上限，不许自己决定继续或停。',
+    'A. 判据全部达标 → 写 ' + j(dir, 'decide.json') + '：{ round: ' + r + ', action: "stop", why: "判据全部达标：…（逐条列）" }，交活。',
+    'B. 有判据不达标 → 先写问题文件 ' + j(dir, 'next-round.question-r' + r + '.json') + '：',
+    '   { round: ' + r + ', gaps:[{ id:"C2", detail:"哪条判据差多少 / 哪个没量" }], questions:[{ id:"N-r' + r + '", question:"判据未达标（列缺口）：是否进入下一轮？", options:["进入下一轮","停在这里总结交付"], recommend:"进入下一轮", why:"…" }] }。',
+    '   写完后再跑一次 `node harness/pipeline.mjs step --run ' + dir + '`（不是 done）→ 程序会输出「等待用户」停在 2.5-decide-r' + r + '；把问题与缺口原样告诉用户，**停下来等用户回答**（不许自问自答、不许替用户写答案）。',
+    '   用户回答后：写答案文件 ' + j(dir, 'next-round.answers-r' + r + '.json') + '：{ round: ' + r + ', whoDecided:"user", answers:[{ id:"N-r' + r + '", chosen:"进入下一轮"|"停在这里总结交付" }] }，',
+    '   并按用户选择写 ' + j(dir, 'decide.json') + '：{ round: ' + r + ', action:"next"|"stop", why, askedUser:true, userChoice:"next"|"stop" }；action=next 时必须带 nextRoundOrders:[{id,task,done_when}]（下一轮打什么）。',
+    '   · 用户选「进入下一轮」→ action:"next" + nextRoundOrders（随后 2.6-knowledge-r' + r + ' → 2.7-absorb-r' + r + ' 补调研并进入第 ' + (r + 1) + ' 轮；轮次没有预算上限）',
+    '   · 用户选「停在这里总结交付」→ action:"stop"（带 askedUser:true）',
+    '   最后把表单 forms/' + id + '.json 填上（action 等字段与最终决定一致）。',
     doneLine(dir, id)
   ].join('\n')
 }

@@ -46,7 +46,8 @@ function advanceTo(dir, targetId) {
   const idx = nodes.findIndex((n) => n.id === targetId)
   assert.ok(idx > 0, '节点表里没有 ' + targetId)
   for (const n of nodes.slice(0, idx)) {
-    const extra = n.id === '2.5-decide-r1' ? { action: 'next' } : {}
+    // 2026-12-17：decide=next 会动态多排下一轮（不再受 maxRounds 封顶）；本文件只测交付期返工，让本轮 stop 收尾即可。
+    const extra = n.id === '2.5-decide-r1' ? { action: 'stop' } : {}
     writeFileSync(join(dir, 'stages', n.id + '.json'), JSON.stringify(Object.assign({
       stage: n.id, status: 'done', code: n.code, by: 'pipeline', at: new Date().toISOString(),
     }, extra)))
