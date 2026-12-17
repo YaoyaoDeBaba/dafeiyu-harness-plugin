@@ -44,6 +44,20 @@ const doneLine = (dir, id) => [
   '做完：node harness/pipeline.mjs done --run ' + dir + ' --stage ' + id
 ].join('\\n')
 
+/**
+ * 2026-12-17 用户要求：现实知识（1.3a）与前沿知识（1.3c）两段必须「优先使用肥鱼搜索（GitHub / OpenAlex）」。
+ *
+ * 为什么写进票面：这两段的执行员是 worker，不读技能目录也能照着票做；
+ * 肥鱼搜索（dafeiyu 插件）带的是用户在「肥鱼搜索」里配好的 GitHub token / OpenAlex key，
+ * 走的是 repo_search / code_search / paper_search 这几个真工具，不编 URL、不靠裸网页搜索凑。
+ */
+const fishSearchDiscipline = () => [
+  '**纪律：优先使用肥鱼搜索（GitHub / OpenAlex）**——',
+  'GitHub：用 `repo_search` / `code_search` 找现成仓库与代码（命中记 findings 时 kind="opensource"，带 repo URL）；',
+  'OpenAlex：用 `paper_search`（传 `source="openalex"`）找论文（命中记 findings 时 kind="paper"，带论文 URL）；',
+  '这些工具用的是用户配好的 GitHub / OpenAlex 凭据；**只在肥鱼搜索没有可用结果时，才回退到常规搜索**（web_search_fy / 网页搜索等），并如实说明来源；不许编 URL。',
+]
+
 const PHASE1 = {
   '1.2-translate1': (dir, id) => [
     '你是**需求转译者**（主Agent 角色）。只做初轮转译，不定稿、不等调查。',
@@ -61,6 +75,7 @@ const PHASE1 = {
     '你是**调查员①：现实知识**。只回答一件事：用户嘴里的这个词，现实里长什么样、最好的样板是什么。',
     '读 ' + j(dir, 'requirement.md') + ' 与 ' + j(dir, 'intent.draft1.json') + ' 的 openQuestions。',
     '参考帧在 ' + j(dir, 'refs') + '，已量好的特征在 ' + j(dir, 'research.json') + ' 的 extracted[]。',
+    ...fishSearchDiscipline(),
     '交活：在 ' + j(dir, 'research.json') + ' 写 stages.reality = { summary, keyPoints[], sources[], corrects[] }。',
     'keyPoints 每条都要能被下一段直接翻成参数或判据（带量级/部位/时序）；翻不成落地形式的别写进来。',
     'corrects 这一段写 []（你是第一段，没人可纠）；sources 至少 1 条（URL 或图片路径）。',
@@ -82,6 +97,7 @@ const PHASE1 = {
     ...reuseNote(dir, 'research', '前沿段要靠前两段当输入。'),
     '你是**调查员③：前沿技术**。只查一件事：有没有现成算法/库/论文能把前两段的要求直接做出来。',
     '【你的输入】stages.reality 与 stages.domain。给每条要求配一条候选实现路线（关键参数 + 代价：tri/drawcall/耗时）。',
+    ...fishSearchDiscipline(),
     '义务：前两段不可行或自相矛盾的地方写进 stages.frontier.corrects[]；查不到写进 gaps，不许编 URL。',
     '候选实现写成 findings[]（kind="opensource" / "paper"，带真实 URL）；实现类的还要带 recipe：steps≥2、params≥3（每个带 range/unit/source）、antiPatterns（症状→病因）。',
     '交活：stages.frontier = { summary, keyPoints[], sources[], corrects[] }，finding 必须带真实 http(s) URL。',
