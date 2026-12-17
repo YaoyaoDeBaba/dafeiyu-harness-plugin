@@ -97,23 +97,33 @@ const TRANSFORMS = {
       hash: sha(readFileSync(p)),
     }]
   },
-  // 1.3e：把豆包给的方案摆成块 —— 一步一块，另加一块「方案原文」
+  // 1.3e：把双顾问（豆包 + Gemini 并行 → 两路合流）的方案摆成块
   //
-  // 这一段是唯一有「外部正文」的节点：research.json.stages.advisor.rawText 是豆包原话，
-  // 施工阶段要照着它干活。所以原文本身也得进块，不能只交 steps 的摘要 —— 摘要化就等于丢料。
+  // 2026-12-17：research.json.stages 里有 advisor（豆包原文）/ advisorGemini（Gemini 原文）/
+  // advisorMerged（两路合流：steps 带来源标签）。原文各自原样摆块（不许摘要化），再摆合流步骤。
   advisor(dir) {
     const r = JSON.parse(readFileSync(j(dir, 'research.json'), 'utf8'))
-    const a = (r && r.stages && r.stages.advisor) || {}
-    const raw = typeof a.rawText === 'string' ? a.rawText.trim() : ''
-    const steps = Array.isArray(a.steps) ? a.steps : []
+    const stages = (r && r.stages) || {}
+    const a = stages.advisor || {}
+    const g = stages.advisorGemini || {}
+    const m = stages.advisorMerged || null
+    const rawOf = (x) => (typeof (x && x.rawText) === 'string' ? x.rawText.trim() : '')
+    const rawD = rawOf(a)
+    const rawG = rawOf(g)
     const blocks = []
-    if (raw !== '') {
-      blocks.push({
-        code: '001', tag: '顾问方案原文', index: 1,
-        content: { kind: 'text', value: raw },
-        from: '1.3e-advisor', hash: sha(Buffer.from(raw)),
-      })
+    if (rawD !== '') {
+      blocks.push({ code: '001', tag: '豆包顾问方案原文', index: 1, content: { kind: 'text', value: rawD }, from: '1.3e-advisor', hash: sha(Buffer.from(rawD)) })
+    } else if (rawOf(m) !== '') {
+      // 老 run 兼容：只有合流原文（或只有 stages.advisor.rawText）时也要把原文带进块
+      const rawM0 = rawOf(m)
+      blocks.push({ code: '001', tag: '顾问方案原文', index: 1, content: { kind: 'text', value: rawM0 }, from: '1.3e-advisor', hash: sha(Buffer.from(rawM0)) })
     }
+    if (rawG !== '') {
+      blocks.push({ code: '001', tag: 'Gemini顾问方案原文', index: 1, content: { kind: 'text', value: rawG }, from: '1.3e-advisor', hash: sha(Buffer.from(rawG)) })
+    }
+    const steps = m && Array.isArray(m.steps) && m.steps.length > 0
+      ? m.steps
+      : [...(Array.isArray(a.steps) ? a.steps : []), ...(Array.isArray(g.steps) ? g.steps : [])]
     steps.forEach((s, i) => blocks.push({
       code: '001', tag: '顾问实现步骤', index: i + 1,
       content: { kind: 'text', value: String(s) },

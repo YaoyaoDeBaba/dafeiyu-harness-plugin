@@ -31,6 +31,8 @@ import { probeFile, decodePng } from './ref-probe.mjs'
 import { loadDict, problemsOf as codeProblems } from './signals.mjs'
 const signals = loadDict()
 import { runProgram } from './program.mjs'
+// 2026-12-17：双顾问（豆包 + Gemini 并行、互不可见、两路合流）的完整性判据与合并纯函数
+import { isAdvisorSideComplete, isAdvisorMergedComplete, mergeAdvisorResults } from './advisor-merge.mjs'
 import { BRIEF_FILE, writeBrief } from './brief.mjs'
 
 /** 本文件所在目录 = harness/（自愈、诊断要按它找同级脚本，别猜 cwd） */
@@ -527,53 +529,54 @@ export const checks = {
   advisorRan(dir, node) {
     const key = String((node && node.stageKey) || 'advisor')
     /*
-     * 幂等：产物已经齐了就不再调一次豆包。
+     * 2026-12-17 用户要求：Gemini 顾问与豆包顾问并行，互不看见对方结果，最后两路收拢合并。
      *
-     * 为什么必须这样：真调一次要 2 分钟 + 一次配额。这条 check 会在「程序节点重跑」时再执行一遍
-     * （比如下游转换器刚修好、或者被打回后重来），那时 research.json 里的答案还是上一次的**真答案**，
-     * 再问一遍纯属白烧配额。判据与段闸同源：rawText 有正文、steps≥3、inputsFrom≥2 才算「交过」。
+     * 两路都在同一个程序节点里并发跑（harness/advisor-dual.mjs：两个 advisor.mjs 子进程各自写独立
+     * 结果文件，收齐后一次写回 research.json 的 stages.advisor / stages.advisorGemini 与合流产物
+     * stages.advisorMerged）。prompt 只由前四段拼成（advisor.mjs 的 STAGES），所以两路天然互不可见。
+     *
+     * 幂等：两路产物都齐了就不再调一次外部 AI；若只差合流，当场合流不发请求。
      */
     try {
       const rj = readJson(j(dir, 'research.json'))
-      const a = rj && rj.stages ? rj.stages.advisor : null
-      const raw = a && typeof a.rawText === 'string' ? a.rawText.trim() : ''
-      const steps = a && Array.isArray(a.steps) ? a.steps : []
-      const froms = a && Array.isArray(a.inputsFrom) ? a.inputsFrom : []
-      if (raw !== '' && steps.length >= 3 && froms.length >= 2) {
-        console.log('顾问段产物已存在（' + raw.length + ' 字 / ' + steps.length + ' 步），跳过重复调用')
+      const st = rj && rj.stages && typeof rj.stages === 'object' ? rj.stages : {}
+      if (isAdvisorSideComplete(st.advisor) && isAdvisorSideComplete(st.advisorGemini)) {
+        if (!isAdvisorMergedComplete(st.advisorMerged)) {
+          rj.stages.advisorMerged = mergeAdvisorResults(st.advisor, st.advisorGemini)
+          writeFileSync(j(dir, 'research.json'), JSON.stringify(rj, null, 2), 'utf8')
+          console.log('顾问两路产物已存在，补做了合流（stages.advisorMerged）')
+        } else {
+          console.log('双顾问产物已存在（豆包 ' + String(st.advisor.rawText || '').trim().length + ' 字 / Gemini ' + String(st.advisorGemini.rawText || '').trim().length + ' 字），跳过重复调用')
+        }
         return checks.researchStage(dir, { ...node, stageKey: key, id: '1.3e-advisor' })
       }
     } catch { /* 读不出来就当没交过，走正常调用 */ }
-    const script = fileURLToPath(new URL('./advisor.mjs', import.meta.url))
+    const script = fileURLToPath(new URL('./advisor-dual.mjs', import.meta.url))
     /*
      * 端口发现（2026-12-16）：DSH Web 每次启动换端口，所以不能写死、也不方便让用户每次设环境变量。
      * 顺序：① 显式 DSH_WEB_PORT ② 从 127.0.0.1 的监听表里探（问 /websearch/web/status 认领）。
-     * 探不到就明确报错——这一段的整个价值就是真的把方案拿回来，静默跳过等于没做。
      */
     /*
-     * 这里**不能写 this**（2026-12-16 修）：program.mjs 的调用是 `fn(dir, node)`，
-     * check 函数被从 checks 对象上拆下来单独调，`this` 是 undefined ——
-     * 写成 this.discoverWebPort() 会在真跑到顾问段时 `TypeError: Cannot read properties of undefined`，
-     * 整条 pipeline 直接退出 1。用模块级常量 `checks` 显式引用，不依赖调用方怎么调。
+     * 这里**不能写 this**（2026-12-16 修）：check 函数被从 checks 对象上拆下来单独调，`this` 是 undefined ——
+     * 用模块级常量 `checks` 显式引用，不依赖调用方怎么调。
      */
     const port = process.env.DSH_WEB_PORT || checks.discoverWebPort()
     if (port === '') {
       return ['顾问段要调本机 DSH 的 /websearch/web/ask，但找不到 DSH Web 端口：确认 DSH 桌面正在运行，或显式设 DSH_WEB_PORT']
     }
     const res = spawnSync(process.execPath, [script, '--run', dir, '--port', String(port)], {
-      encoding: 'utf8', timeout: 300_000,
+      encoding: 'utf8', timeout: 480_000,
     })
     if (res.status === 2) {
       return ['前四段没查全（advisor.mjs 拒绝开工）：' + String(res.stderr || '').trim().slice(0, 300)]
     }
     if (res.status !== 0) {
-      const why = String(res.stderr || res.stdout || '').trim().slice(0, 300)
-      return ['顾问段调用失败（exit ' + res.status + '）：' + (why || '无输出')]
+      const why = String(res.stderr || res.stdout || '').trim().slice(0, 500)
+      return ['双顾问段调用失败（exit ' + res.status + '）：' + (why || '无输出')]
     }
-    // 脚本跑完了还要核形状（与被替换掉的 worker 段同一套规矩）
+    // 脚本跑完了还要核形状（与原豆包顾问段同一套规矩，另加 Gemini 一路与合流产物的检查）
     return checks.researchStage(dir, { ...node, stageKey: key, id: '1.3e-advisor' })
   },
-
   researchStage(dir, node) {
     const key = String((node && node.stageKey) || '')
     if (!key) return ['段门没拿到 stageKey（节点表写漏了）']
@@ -609,6 +612,37 @@ export const checks = {
       if (steps.length < 3) out.push('stages.advisor.steps 只有 ' + steps.length + ' 条（可执行实现步骤至少 3 条）')
       const from = Array.isArray(st.inputsFrom) ? st.inputsFrom.filter((x) => String(x || '').trim()) : []
       if (from.length < 2) out.push('stages.advisor.inputsFrom 只有 ' + from.length + ' 条（要说明吃了前四段哪些结论，至少 2 条）')
+    }
+    /*
+     * 2026-12-17：豆包顾问多了并行的 Gemini 顾问（stages.advisorGemini）与两路收拢（stages.advisorMerged）。
+     * 闸挂在豆包段上一起核：两路都得在、合流也得在，少一路/没合流都不算顾问段交完。
+     */
+    if (key === 'advisor') {
+      const g = stages.advisorGemini
+      if (!g || typeof g !== 'object') {
+        out.push('缺 stages.advisorGemini（Gemini 顾问没交：与豆包顾问并行那一路）')
+      } else {
+        const rawG = String(g.rawText || '').trim()
+        if (rawG === '') out.push('stages.advisorGemini.rawText 为空（Gemini 答复要原样存，不许只留摘要）')
+        else if (rawG.length < 300) out.push('stages.advisorGemini.rawText 只有 ' + rawG.length + ' 字，不像一份完整方案')
+        const stepsG = Array.isArray(g.steps) ? g.steps.filter((x) => String(x || '').trim()) : []
+        if (stepsG.length < 3) out.push('stages.advisorGemini.steps 只有 ' + stepsG.length + ' 条（可执行实现步骤至少 3 条）')
+        const fromG = Array.isArray(g.inputsFrom) ? g.inputsFrom.filter((x) => String(x || '').trim()) : []
+        if (fromG.length < 2) out.push('stages.advisorGemini.inputsFrom 只有 ' + fromG.length + ' 条（要说明吃了前四段哪些结论，至少 2 条）')
+      }
+      const mm = stages.advisorMerged
+      if (!mm || typeof mm !== 'object') {
+        out.push('缺 stages.advisorMerged（两路顾问没有收拢合并）')
+      } else {
+        const rawM = typeof mm.rawText === 'string' ? mm.rawText.trim() : ''
+        if (rawM === '') out.push('stages.advisorMerged.rawText 为空（两路原文合流后要保留全文）')
+        const stepsM = Array.isArray(mm.steps) ? mm.steps.filter((x) => String(x || '').trim()) : []
+        if (stepsM.length < 3) out.push('stages.advisorMerged.steps 只有 ' + stepsM.length + ' 条')
+        const br = mm.branches
+        if (!br || typeof br !== 'object' || !isAdvisorSideComplete(br.doubao) || !isAdvisorSideComplete(br.gemini)) {
+          out.push('stages.advisorMerged.branches 必须原样带 doubao 与 gemini 两路（缺一路或那一路不完整）')
+        }
+      }
     }
     return out
   },
@@ -1331,6 +1365,7 @@ export function phase1Nodes(budget) {
     { key: 'domain', id: '1.3b-domain', code: '110' },
     { key: 'frontier', id: '1.3c-frontier', code: '113' },
     { key: 'env', id: '1.3d-env', code: '111' },
+    // 双顾问（2026-12-17 起：豆包 + Gemini 并行，互不看见对方结果 → 最后合流 stages.advisorMerged）。
     // 豆包顾问（2026-12-16）：tier 1 —— 只要开机就跑，因为它是「动手前唯一一次横向综合」。
     //
     // **kind 是 program 不是 worker**（用户 2026-12-16 拍板方案 B）：

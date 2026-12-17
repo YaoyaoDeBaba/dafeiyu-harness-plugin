@@ -1,5 +1,7 @@
 #!/usr/bin/env node
-// harness/advisor.mjs —— 第五段调查：把前四段结论交给豆包，要一份技术实现方案。
+// harness/advisor.mjs —— 第五段调查：把前四段结论交给外部顾问（豆包 / Gemini），要一份技术实现方案。
+// 2026-12-17：支持 --site gemini（写 stages.advisorGemini）与 --out <文件>（不碰 research.json，
+// 给 advisor-dual.mjs 并发跑两路用；两路 prompt 只由前四段拼成，互不看见对方的结果）。
 //
 // 为什么由**程序**来调，而不是让主 Agent 自己调（2026-12-16 用户拍板方案 B）：
 //   1. 用户实测：DS 不会像人一样调提示词，问一次拿回什么算什么。
@@ -8,7 +10,7 @@
 //   豆包的原话由程序**原样**写进 research.json.stages.advisor.rawText。
 //
 // 用法：
-//   node harness/advisor.mjs --run <run目录> [--site doubao|gemini] [--timeout 180000] [--dry]
+//   node harness/advisor.mjs --run <run目录> [--site doubao|gemini] [--stage advisor|advisorGemini] [--out 结果文件] [--timeout 180000] [--dry]
 //
 // 退出码：0 成功 / 2 前四段没查全 / 3 豆包调用失败 / 1 自身错误
 
@@ -72,15 +74,17 @@ function checkUpstream(stages) {
   return missing
 }
 
-/** 把 steps 从豆包的方案里抽出来（按行首的 1. 2. 3. / 一、二、/ - 等）。 */
+/** 把 steps 从顾问的方案里抽出来（行首 1. 2. 3. / 一、二、/ 第X步： / 步骤N： / markdown 标题都认）。 */
 function extractSteps(text) {
   const lines = String(text || '').split(/\r?\n/)
   const steps = []
   for (const raw of lines) {
     const line = raw.trim()
     if (line === '') continue
+    // 去掉 markdown 前缀（# / ** / - / >）再识别编号：Gemini 习惯用「第一步：…」而不是「1. …」
+    const cleaned = line.replace(/^[\s#>*\-]+/, '').replace(/\*\*/g, '').trim()
     // 只认「有序编号 + 有实质内容」，且必须像一步操作（含动词或文件/参数线索）
-    const m = line.match(/^(?:\d{1,2}[.、)]|[一二三四五六七八九十]{1,2}[、.)]|步骤\s*\d+[:：]?)\s*(.+)$/)
+    const m = cleaned.match(/^(?:\d{1,2}[.、)）]|[（(]\d{1,2}[)）]|第[一二三四五六七八九十0-9]{1,3}步\s*[:：、.．]?|[一二三四五六七八九十]{1,2}[、.)）]|步骤\s*\d+\s*[:：]?)\s*(.+)$/)
     if (!m) continue
     const body = m[1].trim()
     if (body.length < 8) continue
@@ -113,6 +117,11 @@ async function main() {
 
   const prompt = buildPrompt(requirement, stages)
   const site = argOf(argv, 'site', 'doubao')
+  const siteLabel = site === 'gemini' ? 'Gemini' : '豆包'
+  const defaultStage = site === 'gemini' ? 'advisorGemini' : 'advisor'
+  const stageKey = argOf(argv, 'stage', defaultStage)
+  // --out：并发跑两路时写独立结果文件，不碰 research.json（避免两路同时写同一个文件互相覆盖）
+  const outFile = argOf(argv, 'out', '')
   const timeoutMs = Number(argOf(argv, 'timeout', '180000'))
 
   // --dry：只把 prompt 打出来，不真的调（排障/看模板用）
@@ -121,7 +130,7 @@ async function main() {
     process.exit(0)
   }
 
-  // 调本机 DSH 那条路由（豆包跑在插件那边，selfloop 够不着浏览器）
+  // 调本机 DSH 那条路由（豆包 / Gemini 跑在插件那边，selfloop 够不着浏览器）
   const port = argOf(argv, 'port', process.env.DSH_WEB_PORT || '')
   if (!port) {
     console.error('缺 --port <DSH Web 端口>（或设 DSH_WEB_PORT）—— 顾问段要调本机的 /websearch/web/ask')
@@ -140,12 +149,12 @@ async function main() {
     })
     const body = await res.json()
     if (!body || body.ok !== true || typeof body.text !== 'string') {
-      console.error('豆包调用失败：' + String((body && body.error) || res.status).slice(0, 400))
+      console.error(siteLabel + '调用失败：' + String((body && body.error) || res.status).slice(0, 400))
       process.exit(3)
     }
     answer = body
   } catch (e) {
-    console.error('豆包调用异常：' + String((e && e.message) || e).slice(0, 300))
+    console.error(siteLabel + '调用异常：' + String((e && e.message) || e).slice(0, 300))
     process.exit(3)
   } finally {
     clearTimeout(killer)
@@ -154,17 +163,18 @@ async function main() {
   const rawText = String(answer.text || '')
   const steps = extractSteps(rawText)
   if (rawText.trim().length < 300) {
-    console.error('豆包回来的太短（' + rawText.length + ' 字），不像一份完整方案；原样存了，但闸会拦')
+    console.error(siteLabel + '回来的太短（' + rawText.length + ' 字），不像一份完整方案；原样存了，但闸会拦')
   }
 
   // 原样落盘：rawText 一个字都不改
-  stages.advisor = {
-    summary: '豆包（' + site + '）给出的技术实现方案，共 ' + rawText.length + ' 字，抽出 ' + steps.length + ' 步',
+  const result = {
+    summary: siteLabel + '（' + site + '）给出的技术实现方案，共 ' + rawText.length + ' 字，抽出 ' + steps.length + ' 步',
     keyPoints: steps.slice(0, 12),
-    sources: ['doubao:web'],
+    sources: [site + ':web'],
     corrects: [],
     rawText,
     steps,
+    // 只记前四段（现实/专业/前沿/环境）——顾问之间互不看见对方的结果
     inputsFrom: STAGES.map((k) => k + '#' + (Array.isArray(stages[k].keyPoints) ? stages[k].keyPoints.length : 0) + '条'),
     prompt,
     site,
@@ -172,11 +182,16 @@ async function main() {
     truncated: answer.truncated === true,
     fetchedAt: new Date().toISOString(),
   }
-  research.stages = stages
-  writeFileSync(researchPath, JSON.stringify(research, null, 2), 'utf8')
-
-  console.log('顾问段已完成：' + rawText.length + ' 字 / ' + steps.length + ' 步 → ' + researchPath)
-  if (answer.truncated === true) console.log('注意：豆包回答被截断了（timeout 到了）；要完整方案就把 --timeout 调大')
+  if (outFile !== '') {
+    writeFileSync(outFile, JSON.stringify(result, null, 2), 'utf8')
+    console.log(siteLabel + '顾问段已完成：' + rawText.length + ' 字 / ' + steps.length + ' 步 → ' + outFile)
+  } else {
+    stages[stageKey] = result
+    research.stages = stages
+    writeFileSync(researchPath, JSON.stringify(research, null, 2), 'utf8')
+    console.log(siteLabel + '顾问段已完成：' + rawText.length + ' 字 / ' + steps.length + ' 步 → ' + researchPath)
+  }
+  if (answer.truncated === true) console.log('注意：' + siteLabel + '回答被截断了（timeout 到了）；要完整方案就把 --timeout 调大')
 }
 
 main().catch((e) => {
